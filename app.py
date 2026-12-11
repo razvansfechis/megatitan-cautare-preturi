@@ -10,9 +10,11 @@ Pornire: run.bat (sau: streamlit run app.py)
 from __future__ import annotations
 
 import io
+import re
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pandas as pd
 import streamlit as st
@@ -88,6 +90,24 @@ def chat_title(history: list[dict]) -> str:
 # ----------------------------------------------------------------------------
 
 
+def safe_url(url: str) -> str | None:
+    """Doar linkuri web normale (http/https). „javascript:", „file:" etc. nu apar deloc."""
+    url = str(url or "").strip()
+    p = urlparse(url)
+    return url if p.scheme in ("http", "https") and p.hostname else None
+
+
+def domain(url: str) -> str:
+    """„https://www.furnizor.ro/produs" -> „furnizor.ro", ca să se vadă unde duce linkul."""
+    host = urlparse(url or "").hostname or ""
+    return host.removeprefix("www.") or "–"
+
+
+def md_text(text: str) -> str:
+    """Textul de pe internet se arată ca text, nu ca link sau formatare."""
+    return re.sub(r"([\\`*_{}\[\]()<>#+\-.!|~])", r"\\\1", str(text))
+
+
 def lei(value: float) -> str:
     """4200.5 -> „4.200,50 lei"."""
     s = f"{value:,.2f}".replace(",", " ").replace(".", ",").replace(" ", ".")
@@ -127,7 +147,8 @@ def offers_table(rows: list[dict], unit: str) -> tuple[pd.DataFrame, dict]:
         "Preț pe pagină": [[r["checked"]] for r in rows],
         "Rating Google": [r.get("rating") or "–" for r in rows],
         "Observații": [" · ".join(x for x in (r["mismatches"], r["notes"]) if x) for r in rows],
-        "Link": [r["url"] for r in rows],
+        "Site": [domain(r["url"]) for r in rows],
+        "Link": [safe_url(r["url"]) for r in rows],
     })
     config = {
         "#": st.column_config.NumberColumn(width="small", pinned=True),
@@ -158,8 +179,26 @@ def others_table(rows: list[dict]) -> pd.DataFrame:
         "Motiv": [r["reason"] for r in rows],
         "Livrare": [r["delivery"] for r in rows],
         "Observații": [" · ".join(x for x in (r["mismatches"], r["notes"]) if x) for r in rows],
-        "Link": [r["url"] for r in rows],
+        "Site": [domain(r["url"]) for r in rows],
+        "Link": [safe_url(r["url"]) for r in rows],
     })
+
+
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_cell(value):
+    """Textul de pe internet nu devine niciodată formulă în Excel.
+
+    „=HYPERLINK(...)" ar deveni un link ascuns; cu „'" în față, Excel îl arată ca text simplu.
+    """
+    if isinstance(value, str) and value.startswith(FORMULA_START):
+        return "'" + value
+    return value
+
+
+def safe_df(df: pd.DataFrame) -> pd.DataFrame:
+    return df.map(safe_cell)
 
 
 def excel_bytes(m: dict) -> bytes:
@@ -174,9 +213,9 @@ def excel_bytes(m: dict) -> bytes:
                                 "Total": "Total (lei, fără TVA)"})
         if not ratings.enabled():
             df = df.drop(columns=["Rating Google"])
-        df.to_excel(xl, sheet_name="Oferte", index=False)
+        safe_df(df).to_excel(xl, sheet_name="Oferte", index=False)
         if m["others"]:
-            others_table(m["others"]).to_excel(xl, sheet_name="Alte rezultate", index=False)
+            safe_df(others_table(m["others"])).to_excel(xl, sheet_name="Alte rezultate", index=False)
         pd.DataFrame({
             "Câmp": ["Produs", "Cantitate", "Termen livrare", "Specificații", "Căutat la", "Curs"],
             "Valoare": [req["product"], f"{req['quantity']:g} {unit}",
@@ -184,7 +223,7 @@ def excel_bytes(m: dict) -> bytes:
                         "; ".join(f"{s['name']}: {s['value']}" for s in req.get("specs", [])) or "-",
                         (m.get("saved_at") or m.get("created_at", "")).replace("T", " ")[:16],
                         m.get("fx", "")],
-        }).to_excel(xl, sheet_name="Cerere", index=False)
+        }).map(safe_cell).to_excel(xl, sheet_name="Cerere", index=False)
         for sheet in xl.book.worksheets:
             for col in sheet.columns:
                 width = max(len(str(c.value or "")) for c in col)
@@ -267,12 +306,12 @@ def results_message(req: dict, good: list[dict]) -> tuple[str, str]:
     if good:
         best = good[0]
         text = (f"Am găsit **{len(good)} {'ofertă' if len(good) == 1 else 'oferte'}** cu preț. "
-                f"Cea mai ieftină: **{best['seller']}**, **{lei(best['total'])}** fără TVA "
+                f"Cea mai ieftină: **{md_text(best['seller'])}**, **{lei(best['total'])}** fără TVA "
                 f"pentru {qty}.")
     else:
         text = f"Nu am găsit oferte cu preț public pentru {req['product']} ({qty})."
     summary = f"Am căutat {req['product']}, {qty}. " + (
-        f"Cea mai ieftină ofertă: {good[0]['seller']}, {lei(good[0]['total'])}." if good else
+        f"Cea mai ieftină ofertă: {md_text(good[0]['seller'])}, {lei(good[0]['total'])}." if good else
         "Nicio ofertă cu preț.")
     return text, summary
 
