@@ -1,0 +1,19 @@
+# --- chei secrete: rămân doar pe calculatorul care rulează aplicația ---
+.env
+
+# --- mediul Python (run.bat îl creează) ---
+.venv/
+__pycache__/
+*.pyc
+
+# --- datele firmei: istoricul căutărilor ---
+cautari.db
+
+# --- versiunea veche a aplicației, păstrată doar local ---
+arhiva_veche/
+
+# --- fișiere de editor / sistem ---
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,44 @@
+# Aspectul aplicației, în culorile Megatitan (megatitan.ro):
+#   albastru #4474E0, albastru închis #1F50BC, gri deschis #EBECF2, aproape negru #1D1D1B.
+# Site-ul folosește fontul SF Pro (al Apple, fără licență liberă); aici folosim Inter, foarte apropiat.
+
+[theme]
+base = "light"
+primaryColor = "#1F50BC"            # butoane și linkuri; destul de închis pentru text alb
+linkColor = "#1F50BC"
+blueColor = "#4474E0"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F2F3F8"
+textColor = "#1D1D1B"
+borderColor = "#DCDEE8"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+codeFont = "'Roboto Mono':https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500&display=swap"
+headingFontWeights = [700, 700, 600, 600, 600, 600]
+baseRadius = "0.75rem"
+buttonRadius = "full"
+dataframeHeaderBackgroundColor = "#EBECF2"
+dataframeHeaderTextColor = "#1D1D1B"
+dataframeBorderColor = "#DCDEE8"
+showSidebarBorder = false
+
+# Bara din stânga: albastrul Megatitan, cu text alb.
+[theme.sidebar]
+backgroundColor = "#1F50BC"
+secondaryBackgroundColor = "#2D5FCB"
+textColor = "#FFFFFF"
+linkColor = "#DCE6FF"
+borderColor = "#4474E0"
+primaryColor = "#FFFFFF"
+codeBackgroundColor = "#2D5FCB"
+codeTextColor = "#FFFFFF"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+# Doar acest calculator poate deschide aplicația.
+# Ca s-o folosească toată firma din rețea, schimbă în "0.0.0.0" (vezi README.md).
+address = "localhost"

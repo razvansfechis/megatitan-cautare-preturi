@@ -1,0 +1,122 @@
+"""Teste pentru calculele de preț. Rulare: .venv\\Scripts\\python -m unittest discover tests"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import prices  # noqa: E402
+
+RATES = {"EUR": 1.0, "RON": 5.0, "HUF": 400.0}
+
+
+class Numbers(unittest.TestCase):
+    def test_romanian_and_english_formats(self):
+        self.assertEqual(prices.to_number("4,5"), 4.5)
+        self.assertEqual(prices.to_number("4.5"), 4.5)
+        self.assertEqual(prices.to_number("1.234,56"), 1234.56)
+        self.assertEqual(prices.to_number("1,234.56"), 1234.56)
+        self.assertEqual(prices.to_number("1 234,56"), 1234.56)
+        self.assertEqual(prices.to_number("1.000"), 1000)  # o mie, nu unu
+        self.assertEqual(prices.to_number(12), 12.0)
+        self.assertIsNone(prices.to_number(None))
+        self.assertIsNone(prices.to_number("la cerere"))
+
+    def test_price_found_on_page(self):
+        html = '<span class="pret">4.200,50 lei</span><script>{"price": "17.85"}</script>'
+        self.assertTrue(prices.page_has_price(html, 4200.5))
+        self.assertTrue(prices.page_has_price(html, 17.85))
+        self.assertFalse(prices.page_has_price(html, 19.99))
+
+
+class Text(unittest.TestCase):
+    def test_diacritics_ignored(self):
+        self.assertEqual(prices.plain("Tablă  HRC, protecție"), "tabla hrc, protectie")
+        self.assertIn(prices.plain("tabla"), prices.plain("Tablă HRC · 5 t"))
+
+
+class Units(unittest.TestCase):
+    def test_synonyms(self):
+        self.assertEqual(prices.unit("bucăți"), "buc")
+        self.assertEqual(prices.unit("pcs"), "buc")
+        self.assertEqual(prices.unit("tone"), "t")
+        self.assertEqual(prices.unit("/kg"), "kg")
+
+    def test_conversion(self):
+        self.assertEqual(prices.price_per_unit(5000, "t", "kg"), 5)
+        self.assertEqual(prices.price_per_unit(5, "kg", "t"), 5000)
+        self.assertEqual(prices.price_per_unit(100, "pachet", "buc", pack_size=10), 10)
+        self.assertIsNone(prices.price_per_unit(10, "buc", "kg"))  # nu se pot compara
+
+
+class VatAndCurrency(unittest.TestCase):
+    def test_vat_removed_only_when_included(self):
+        self.assertAlmostEqual(prices.without_vat(121, True, "RO"), 100)
+        self.assertAlmostEqual(prices.without_vat(127, True, "HU"), 100)
+        self.assertEqual(prices.without_vat(100, False, "RO"), 100)
+        self.assertEqual(prices.without_vat(100, None, "RO"), 100)  # neclar: rămâne, cu avertisment
+
+    def test_to_ron(self):
+        self.assertEqual(prices.to_ron(10, "RON", RATES), 10)
+        self.assertEqual(prices.to_ron(10, "lei", RATES), 10)
+        self.assertEqual(prices.to_ron(10, "EUR", RATES), 50)
+        self.assertEqual(prices.to_ron(400, "HUF", RATES), 5)
+        self.assertIsNone(prices.to_ron(10, "XYZ", RATES))
+
+
+class Offers(unittest.TestCase):
+    REQ = {"product": "Ochelari", "quantity": 1000, "unit": "buc", "deadline_days": 30}
+
+    def offer(self, **kw):
+        base = {"seller": "A", "seller_country": "RO", "product_name": "Ochelari EN166",
+                "url": "https://a.ro/p", "price": 12.1, "currency": "RON", "price_unit": "buc",
+                "vat_included": True, "delivery_days": 3, "spec_match": "full"}
+        return {**base, **kw}
+
+    def test_total_without_vat_plus_shipping(self):
+        row = prices.normalise(self.offer(shipping_cost=24.2), self.REQ, RATES)
+        self.assertAlmostEqual(row["unit_price"], 10)
+        self.assertAlmostEqual(row["total"], 10 * 1000 + 20)
+
+    def test_pack_price(self):
+        row = prices.normalise(self.offer(price=605, price_unit="cutie", pack_size=50),
+                               self.REQ, RATES)
+        self.assertAlmostEqual(row["unit_price"], 10)
+
+    def test_ranking_and_set_aside(self):
+        rows = [
+            prices.normalise(self.offer(seller="Scump", price=24.2), self.REQ, RATES),
+            prices.normalise(self.offer(seller="Ieftin", price=12.1), self.REQ, RATES),
+            prices.normalise(self.offer(seller="Fara pret", price=None), self.REQ, RATES),
+            prices.normalise(self.offer(seller="Tarziu", delivery_days=45), self.REQ, RATES),
+            prices.normalise(self.offer(seller="Altceva", spec_match="no"), self.REQ, RATES),
+        ]
+        for r in rows:
+            r["checked"] = prices.VERIFIED
+        good, other = prices.rank(rows)
+        self.assertEqual([r["seller"] for r in good], ["Ieftin", "Scump"])
+        reasons = {r["seller"]: r["reason"] for r in other}
+        self.assertEqual(reasons["Fara pret"], "Fără preț public (cere ofertă)")
+        self.assertEqual(reasons["Tarziu"], "Livrare peste termen")
+        self.assertEqual(reasons["Altceva"], "Nu corespunde specificațiilor")
+
+    def test_missing_page_set_aside(self):
+        row = prices.normalise(self.offer(), self.REQ, RATES)
+        row["checked"] = prices.MISSING
+        good, other = prices.rank([row])
+        self.assertEqual(good, [])
+        self.assertEqual(other[0]["reason"], "Pagina nu există")
+
+    def test_dedupe(self):
+        a = prices.normalise(self.offer(url="https://a.ro/p/"), self.REQ, RATES)
+        b = prices.normalise(self.offer(url="https://a.ro/p#x"), self.REQ, RATES)
+        self.assertEqual(len(prices.dedupe([a, b])), 1)
+
+    def test_private_addresses_never_opened(self):
+        self.assertEqual(prices.check_page("http://127.0.0.1/admin", 10), prices.MISSING)
+        self.assertEqual(prices.check_page("file:///C:/x", 10), prices.MISSING)
+
+
+if __name__ == "__main__":
+    unittest.main()
