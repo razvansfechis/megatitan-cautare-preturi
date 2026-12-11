@@ -14,7 +14,8 @@ Agentul:
 1. **Înțelege cererea.** Dacă lipsește ceva important (de ex. grosimea tablei), te întreabă.
 2. **Caută pe internet**: întâi în România, apoi în restul UE dacă e nevoie.
 3. **Verifică prețul** pe pagina fiecărui furnizor.
-4. **Calculează totalul** în lei, fără TVA, pentru cantitatea ta.
+4. **Calculează totalul** în lei, fără TVA, pentru cantitatea ta. Ofertele din alte țări
+   sunt **traduse automat în română**.
 5. **Arată ofertele** de la cea mai ieftină la cea mai scumpă: furnizor, preț, total, livrare,
    stoc, link. Le poți descărca în **Excel**.
 
@@ -50,8 +51,9 @@ livrare prea lungă), cu motivul.
 
 ## Bine de știut
 
-- **Limite gratuite:** câteva căutări pe minut și un număr limitat pe zi (vezi contul Groq,
-  **Settings → Limits**). Programul îți spune când ai atins limita și când poți relua.
+- **Limite gratuite:** în jur de **10-15 căutări pe zi** (programul folosește pe rând trei
+  modele AI gratuite, fiecare cu limita lui). Limita se reface treptat, în 24 de ore.
+  Când se termină, programul îți spune.
   Aceeași căutare repetată în 24 de ore nu consumă din limită.
 - Găsește doar **prețuri publice**. Mulți furnizori de oțel nu le afișează: apar la
   „Alte rezultate", ca să știi pe cine să întrebi.
@@ -69,7 +71,7 @@ livrare prea lungă), cu motivul.
 | Fișier | Ce face |
 |---|---|
 | `app.py` | Ecranul: chat, tabel, istoric |
-| `agent.py` | AI-ul (Groq): înțelege cererea și caută pe internet |
+| `agent.py` | AI-ul (Groq): înțelege cererea, caută pe internet, traduce în română |
 | `prices.py` | Fără AI: curs BCE, TVA, unități, verificare preț, ordonare |
 | `storage.py` | Istoricul (`cautari.db`) |
 | `settings.py` | Toate setările: modele, câți furnizori, cote TVA, locul de livrare |

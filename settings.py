@@ -4,11 +4,12 @@ Schimbă valorile de aici dacă e nevoie; restul codului le citește din acest f
 """
 
 # --- Modelele AI (Groq, plan gratuit) -----------------------------------------
-# Căutarea pe internet merge doar cu modelele GPT-OSS. Încercăm întâi modelul mare;
-# când i se termină limita gratuită pe azi, trecem automat pe cel mic.
-SEARCH_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-# Înțelegerea cererii e o sarcină ușoară: modelul mic, care are limita lui separată.
-INTAKE_MODEL = "openai/gpt-oss-20b"
+# Căutarea pe internet merge doar cu modelele GPT-OSS. Fiecare are limita lui zilnică
+# (cam 3-5 căutări). Încercăm întâi modelul mare; când i se termină limita, trecem pe următorul.
+SEARCH_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "openai/gpt-oss-safeguard-20b"]
+# Sarcinile mici (înțelegerea cererii, traducerea) merg întâi pe Qwen, care are limita lui
+# separată: așa modelele de căutare își păstrează limita zilnică pentru căutări.
+HELPER_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
 MAX_ANSWER_TOKENS = 4_000  # cât de lung poate fi răspunsul cu ofertele
 
 # --- Căutare ------------------------------------------------------------------

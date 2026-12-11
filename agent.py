@@ -103,8 +103,9 @@ def _error(r: requests.Response) -> GroqError:
     if r.status_code in (413, 429):
         wait = _seconds(r.headers.get("retry-after")) or _seconds_in_text(text)
         if "per day" in text or "(TPD)" in text or "(RPD)" in text:
-            when = f" Se reface în aproximativ {_human(wait)}." if wait else ""
-            return GroqError("day", "S-a terminat limita gratuită Groq pe azi." + when, wait)
+            # Limita se reface treptat, în 24 de ore; o căutare are nevoie de mult din ea.
+            return GroqError("day", "S-a terminat limita gratuită Groq pe azi. Încearcă din nou "
+                             "peste câteva ore sau mâine.", wait)
         return GroqError("minute", "Limita gratuită Groq pe minut a fost atinsă.", wait or 30)
     if r.status_code == 400 and any(w in text.lower() for w in ("json", "validat", "tool")):
         # Modelul a scris un răspuns în alt format decât cel cerut: merită încercat din nou.
@@ -126,10 +127,6 @@ def _seconds_in_text(text: str) -> float:
         return 0
     return int(m.group(2) or 0) * 3600 + int(m.group(4) or 0) * 60 + float(m.group(6) or 0)
 
-
-def _human(seconds: float) -> str:
-    minutes = round(seconds / 60)
-    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{max(1, minutes)} min"
 
 
 def make_client() -> Client:
@@ -222,12 +219,10 @@ def understand(client: Client, conversation: list[dict], usage: Usage) -> dict:
     messages = [{"role": m["role"], "content": m["content"]} for m in conversation]
     messages[-1] = {"role": "user", "content": f"(Azi este {today}.)\n{messages[-1]['content']}"}
     body = {
-        "model": settings.INTAKE_MODEL,
         "messages": [{"role": "system", "content": UNDERSTAND_SYSTEM}, *messages],
         "response_format": {"type": "json_schema",
                             "json_schema": {"name": "cerere", "strict": True,
                                             "schema": UNDERSTAND_SCHEMA}},
-        "reasoning_effort": "low",
         "temperature": 0.2,  # răspunsuri mai constante
         "max_completion_tokens": 2000,
     }
@@ -238,7 +233,7 @@ def understand(client: Client, conversation: list[dict], usage: Usage) -> dict:
          "exactly these keys: " + ", ".join(UNDERSTAND_SCHEMA["required"]) + "."}, *messages]}
     for attempt in (body, body, loose):
         try:
-            message = _chat_waiting(client, attempt, usage)
+            message = _helper_chat(client, attempt, usage)
             return _clean_intake(json.loads(message.get("content") or "{}"))
         except GroqError as e:
             if e.kind != "output":
@@ -373,7 +368,7 @@ def search_region(client: Client, req: dict, region: str, skip: list[str],
                 format_errors += 1  # răspuns în format greșit: mai încercăm o dată
                 continue
             if e.kind == "day" and len(models) > 1:
-                yield Progress("Limita pe azi a modelului mare s-a terminat; trec pe modelul mic.")
+                yield Progress("Limita pe azi a acestui model AI s-a terminat; trec pe următorul.")
                 models.pop(0)
                 continue
             raise
@@ -385,7 +380,93 @@ def search_region(client: Client, req: dict, region: str, skip: list[str],
     except ValueError:
         yield Found(problem="Răspunsul AI-ului nu a putut fi citit.")
         return
-    yield Found(offers=[o for o in offers if isinstance(o, dict)])
+    offers = [o for o in offers if isinstance(o, dict)]
+    if any(_is_foreign(o) for o in offers):
+        yield Progress("Traduc rezultatele în română")
+        offers = translate(client, offers, usage)
+    yield Found(offers=offers)
+
+
+# ----------------------------------------------------------------------------
+# Traducerea ofertelor din alte țări
+# ----------------------------------------------------------------------------
+
+TRANSLATE_FIELDS = ["product_name", "availability", "delivery_text", "mismatches", "notes"]
+
+TRANSLATE_SYSTEM = """Translate every text value into Romanian, with diacritics, short and natural,
+as a Romanian buyer would write it. Keep brand names, product codes, sizes, standards
+(EN 166, S235JR...), numbers and units exactly as they are. Text already in Romanian stays the
+same; empty text stays empty. Return every item with the same id."""
+
+TRANSLATE_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": {"type": "integer"},
+                       **{f: {"type": "string"} for f in TRANSLATE_FIELDS}},
+        "required": ["id", *TRANSLATE_FIELDS],
+        "additionalProperties": False}}},
+    "required": ["items"],
+    "additionalProperties": False,
+}
+
+
+def _is_foreign(offer: dict) -> bool:
+    return str(offer.get("seller_country") or "").strip().upper() not in ("RO", "")
+
+
+def translate(client: Client, offers: list[dict], usage: Usage) -> list[dict]:
+    """Traduce în română textele ofertelor de la furnizori din alte țări.
+
+    Numele furnizorului, linkul și cifrele nu se ating. Dacă traducerea nu reușește,
+    ofertele rămân cum erau: căutarea nu se strică din cauza asta.
+    """
+    items = [{"id": i, **{f: str(o.get(f) or "") for f in TRANSLATE_FIELDS}}
+             for i, o in enumerate(offers) if _is_foreign(o)]
+    items = [x for x in items if any(x[f] for f in TRANSLATE_FIELDS)]
+    if not items:
+        return offers
+    body = {
+        "messages": [{"role": "system", "content": TRANSLATE_SYSTEM},
+                     {"role": "user", "content": json.dumps({"items": items}, ensure_ascii=False)}],
+        "response_format": {"type": "json_schema",
+                            "json_schema": {"name": "traducere", "strict": True,
+                                            "schema": TRANSLATE_SCHEMA}},
+        "temperature": 0.2,
+        "max_completion_tokens": 4000,
+    }
+    try:
+        data = json.loads(_helper_chat(client, body, usage).get("content") or "{}")
+    except (GroqError, ValueError):
+        return offers
+    wanted = {x["id"] for x in items}
+    for item in data.get("items") or []:
+        if not isinstance(item, dict) or item.get("id") not in wanted:
+            continue
+        offer = offers[item["id"]]
+        for f in TRANSLATE_FIELDS:
+            text = item.get(f)
+            if isinstance(text, str) and (text.strip() or not offer.get(f)):
+                offer[f] = text.strip()
+    return offers
+
+
+def _helper_chat(client: Client, body: dict, usage: Usage) -> dict:
+    """Sarcini mici (înțelegere, traducere): încearcă modelele ajutătoare pe rând.
+
+    Primul are limita lui separată, deci nu consumă din limita modelelor de căutare.
+    Dacă e la limită, trecem imediat pe următorul, fără să așteptăm.
+    """
+    for i, model in enumerate(settings.HELPER_MODELS):
+        attempt = {**body, "model": model,
+                   "reasoning_effort": "none" if model.startswith("qwen/") else "low"}
+        last = i == len(settings.HELPER_MODELS) - 1
+        try:
+            return _chat_waiting(client, attempt, usage) if last else client.chat(attempt, usage)
+        except GroqError as e:
+            if last or e.kind not in ("minute", "day"):
+                raise
+    raise GroqError("other", "Niciun model AI disponibil.")
 
 
 def _chat_waiting(client: Client, body: dict, usage: Usage) -> dict:
