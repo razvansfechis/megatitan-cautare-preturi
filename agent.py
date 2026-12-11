@@ -1,10 +1,11 @@
-"""Partea cu AI (Claude Haiku 5.5): înțelege cererea și caută oferte pe internet.
+"""Partea cu AI (Groq, plan gratuit): înțelege cererea și caută oferte pe internet.
 
 Doi pași:
 1. understand(): citește conversația și decide dacă poate căuta sau trebuie să întrebe ceva.
 2. search_region(): caută pe internet într-o regiune și întoarce ofertele găsite.
 
 Restul (curs, TVA, verificare, ordonare) se face în prices.py, fără AI.
+Groq are limite gratuite pe minut și pe zi; când le atingem, spunem clar ce s-a întâmplat.
 """
 
 from __future__ import annotations
@@ -13,26 +14,28 @@ import datetime as dt
 import json
 import os
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-import anthropic
+import requests
 
 import settings
 from prices import UNITS
 
 HERE = Path(__file__).resolve().parent
+API_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
 # ----------------------------------------------------------------------------
-# Conectarea la Claude
+# Conectarea la Groq
 # ----------------------------------------------------------------------------
 
 
 def load_env() -> None:
-    """Citește cheile din fișierul .env (ex. ANTHROPIC_API_KEY=...)."""
+    """Citește cheile din fișierul .env (ex. GROQ_API_KEY=...)."""
     env = HERE / ".env"
     if env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
@@ -43,43 +46,98 @@ def load_env() -> None:
 
 def has_key() -> bool:
     load_env()
-    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+    return bool(os.environ.get("GROQ_API_KEY"))
 
 
-def make_client() -> anthropic.Anthropic:
-    load_env()
-    return anthropic.Anthropic()
+class GroqError(Exception):
+    """O eroare de la Groq, cu un mesaj pe înțelesul utilizatorului.
+
+    kind: "auth", "minute" (limita pe minut), "day" (limita pe zi), "other".
+    """
+
+    def __init__(self, kind: str, message: str, wait_seconds: float = 0):
+        super().__init__(message)
+        self.kind = kind
+        self.wait_seconds = wait_seconds
 
 
 @dataclass
 class Usage:
-    """Ce s-a consumat într-o căutare, ca să putem afișa costul."""
+    """Ce s-a consumat într-o căutare. Pe planul gratuit nu costă bani."""
 
-    input: int = 0
-    output: int = 0
-    cache_read: int = 0
-    cache_write: int = 0
-    web_searches: int = 0
+    requests: int = 0
+    tokens: int = 0
+    requests_left_today: int | None = None
 
-    def add(self, msg) -> None:
-        u = msg.usage
-        self.input += u.input_tokens or 0
-        self.output += u.output_tokens or 0
-        self.cache_read += getattr(u, "cache_read_input_tokens", 0) or 0
-        self.cache_write += getattr(u, "cache_creation_input_tokens", 0) or 0
-        tools = getattr(u, "server_tool_use", None)
-        self.web_searches += (getattr(tools, "web_search_requests", 0) or 0) if tools else 0
 
-    def usd(self) -> float:
-        s = settings
-        return (self.input * s.USD_PER_INPUT_TOKEN + self.output * s.USD_PER_OUTPUT_TOKEN
-                + self.cache_read * s.USD_PER_CACHE_READ_TOKEN
-                + self.cache_write * s.USD_PER_CACHE_WRITE_TOKEN
-                + self.web_searches * s.USD_PER_WEB_SEARCH)
+class Client:
+    def __init__(self) -> None:
+        load_env()
+        self.session = requests.Session()
+        self.session.headers["Authorization"] = f"Bearer {os.environ.get('GROQ_API_KEY', '')}"
+
+    def chat(self, body: dict, usage: Usage) -> dict:
+        """Trimite o cerere la Groq și întoarce mesajul răspunsului."""
+        try:
+            r = self.session.post(API_URL, json=body, timeout=300)
+        except requests.RequestException as e:
+            raise GroqError("other", "Nu mă pot conecta la Groq. Verifică internetul.") from e
+        left = r.headers.get("x-ratelimit-remaining-requests")
+        if left and left.isdigit():
+            usage.requests_left_today = int(left)
+        if r.status_code == 200:
+            data = r.json()
+            usage.requests += 1
+            usage.tokens += (data.get("usage") or {}).get("total_tokens", 0)
+            return data["choices"][0]["message"]
+        raise _error(r)
+
+
+def _error(r: requests.Response) -> GroqError:
+    try:
+        text = r.json().get("error", {}).get("message", "")
+    except ValueError:
+        text = r.text[:300]
+    if r.status_code == 401:
+        return GroqError("auth", "Cheia Groq din fișierul .env nu este validă.")
+    if r.status_code in (413, 429):
+        wait = _seconds(r.headers.get("retry-after")) or _seconds_in_text(text)
+        if "per day" in text or "(TPD)" in text or "(RPD)" in text:
+            when = f" Se reface în aproximativ {_human(wait)}." if wait else ""
+            return GroqError("day", "S-a terminat limita gratuită Groq pe azi." + when, wait)
+        return GroqError("minute", "Limita gratuită Groq pe minut a fost atinsă.", wait or 30)
+    if r.status_code == 400 and any(w in text.lower() for w in ("json", "validat", "tool")):
+        # Modelul a scris un răspuns în alt format decât cel cerut: merită încercat din nou.
+        return GroqError("output", "AI-ul a dat un răspuns într-un format greșit. Încearcă din nou.")
+    return GroqError("other", f"Groq a răspuns cu o eroare ({r.status_code}). Încearcă din nou.")
+
+
+def _seconds(value: str | None) -> float:
+    try:
+        return float(value) if value else 0
+    except ValueError:
+        return 0
+
+
+def _seconds_in_text(text: str) -> float:
+    """„Please try again in 7m12.5s" -> 432.5"""
+    m = re.search(r"try again in ((\d+)h)?((\d+)m)?(([\d.]+)s)?", text)
+    if not m:
+        return 0
+    return int(m.group(2) or 0) * 3600 + int(m.group(4) or 0) * 60 + float(m.group(6) or 0)
+
+
+def _human(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{max(1, minutes)} min"
+
+
+def make_client() -> Client:
+    return Client()
 
 
 # ----------------------------------------------------------------------------
-# Pasul 1: înțelegerea cererii
+# Pasul 1: înțelegerea cererii (model mic, are limita lui separată)
 # ----------------------------------------------------------------------------
 
 UNDERSTAND_SYSTEM = f"""You are the intake step of a purchasing assistant used by buyers at
@@ -90,12 +148,27 @@ Buyers write in Romanian, usually WITHOUT diacritics, often with abbreviations a
 Read the conversation and decide what to do with the LAST user message.
 
 action = "search" when you know what to buy and how much.
-action = "ask" only when a detail that changes the price a lot is missing or contradictory, e.g.:
-- no quantity;
+action = "ask" ONLY in these cases:
+- the product is unclear, or there is no quantity;
 - an impossible unit (HRC / steel coil and sheet are sold by the tonne or kg, not by the piece);
-- steel sheet, coil or tube without thickness or grade; welding wire without diameter.
-Then ask ONE short question in Romanian (with diacritics) that names what is missing and gives an
-example answer. Never ask about nice-to-have details. If in doubt, search.
+- steel sheet or coil without a thickness.
+In every other case, search: never ask about material grade, brand, standard, colour or other
+details the user did not give. When you ask, ask ONE short question in Romanian (with diacritics)
+that names what is missing and gives an example answer.
+
+How buyers write sizes (do not ask about what they already gave):
+- "tabla 3 mm" = sheet 3 mm thick; "tabla 2000x1000x3" = 2000 x 1000 mm, 3 mm thick.
+- "disc 125x1" = disc 125 mm diameter, 1 mm thick; "teava 40x40x2" = tube 40x40 mm, wall 2 mm.
+- "sarma sudura 1 mm" or "1,0" = 1 mm wire diameter; welding wire is bought by kg (15 kg spools).
+- "to", "tone" = tonnes (t); "buc", "bucati" = pieces; "perechi" (pairs) count as buc.
+Examples:
+- "5 tone tabla HRC" -> ask (thickness missing).
+- "50 m teava rectangulara 40x40x2" -> search.
+- "500 perechi manusi de protectie" -> search, 500 buc.
+- "5 tone tabla HRC S235JR 3 mm" -> search.
+- "200 buc disc debitare inox 125x1" -> search.
+- "sarma sudura MIG 1 mm" -> ask how many kg.
+- "1000 buc ochelari de protectie" -> search.
 
 If the last message refines an earlier search ("doar din Romania", "cauta mai mult",
 "si din China", "livrare in max 2 saptamani"), keep the earlier request, change only what the
@@ -103,7 +176,8 @@ user changed, and use action = "search".
 
 Fields:
 - message: for "search", one line in Romanian confirming the search, e.g. "Caut ochelari de
-  protecție EN 166, 1000 buc, livrare în max. 30 de zile la Beclean." For "ask", the question.
+  protecție EN 166, 1000 buc." Mention a delivery deadline ONLY if the user gave one.
+  For "ask", the question.
 - product: the product name in correct Romanian, with diacritics.
 - search_terms: 3-5 web queries a buyer would type to find sellers that show prices: Romanian with
   and without diacritics, plus the technical or English name and standards (EN 166, S235JR...).
@@ -142,24 +216,58 @@ UNDERSTAND_SCHEMA = {
 }
 
 
-def understand(client: anthropic.Anthropic, conversation: list[dict], usage: Usage) -> dict:
+def understand(client: Client, conversation: list[dict], usage: Usage) -> dict:
     """conversation: [{"role": "user"|"assistant", "content": "text"}, ...], ultimul e al utilizatorului."""
     today = dt.date.today().isoformat()
     messages = [{"role": m["role"], "content": m["content"]} for m in conversation]
     messages[-1] = {"role": "user", "content": f"(Azi este {today}.)\n{messages[-1]['content']}"}
-    msg = client.messages.create(
-        model=settings.MODEL,
-        max_tokens=2000,
-        system=UNDERSTAND_SYSTEM,
-        messages=messages,
-        output_config={"effort": "low",
-                       "format": {"type": "json_schema", "schema": UNDERSTAND_SCHEMA}},
-    )
-    usage.add(msg)
-    if msg.stop_reason == "refusal":
-        raise RuntimeError("Cererea a fost refuzată de AI. Reformulează, te rog.")
-    text = next(b.text for b in msg.content if b.type == "text")
-    return json.loads(text)
+    body = {
+        "model": settings.INTAKE_MODEL,
+        "messages": [{"role": "system", "content": UNDERSTAND_SYSTEM}, *messages],
+        "response_format": {"type": "json_schema",
+                            "json_schema": {"name": "cerere", "strict": True,
+                                            "schema": UNDERSTAND_SCHEMA}},
+        "reasoning_effort": "low",
+        "temperature": 0.2,  # răspunsuri mai constante
+        "max_completion_tokens": 2000,
+    }
+    # Uneori modelul mic iese din formatul cerut și Groq respinge răspunsul.
+    # Mai încercăm o dată, apoi cu un format mai permisiv (orice JSON) și completăm ce lipsește.
+    loose = {**body, "response_format": {"type": "json_object"}, "messages": [
+        {"role": "system", "content": UNDERSTAND_SYSTEM + "\nReply with ONE JSON object with "
+         "exactly these keys: " + ", ".join(UNDERSTAND_SCHEMA["required"]) + "."}, *messages]}
+    for attempt in (body, body, loose):
+        try:
+            message = _chat_waiting(client, attempt, usage)
+            return _clean_intake(json.loads(message.get("content") or "{}"))
+        except GroqError as e:
+            if e.kind != "output":
+                raise
+        except ValueError:
+            pass
+    raise GroqError("output", "AI-ul nu a putut înțelege cererea. Reformulează, te rog.")
+
+
+def _clean_intake(data: dict) -> dict:
+    """Completează câmpurile lipsă cu valori sigure (pentru formatul permisiv)."""
+    unit = data.get("unit") if data.get("unit") in UNITS else "buc"
+    regions = data.get("regions") if data.get("regions") in ("RO+EU", "RO", "EU", "WORLD") else "RO+EU"
+    specs = [s for s in data.get("specs") or [] if isinstance(s, dict) and "name" in s and "value" in s]
+    try:
+        quantity = float(data.get("quantity") or 0)
+    except (TypeError, ValueError):
+        quantity = 0.0
+    try:
+        deadline = int(data.get("deadline_days") or 0)
+    except (TypeError, ValueError):
+        deadline = 0
+    product = str(data.get("product") or "")
+    action = "search" if data.get("action") == "search" and product and quantity > 0 else "ask"
+    message = str(data.get("message") or "Ce produs și ce cantitate cauți?")
+    return {"action": action, "message": message, "product": product,
+            "search_terms": [str(t) for t in data.get("search_terms") or []][:5],
+            "specs": [{"name": str(s["name"]), "value": str(s["value"])} for s in specs],
+            "quantity": quantity, "unit": unit, "deadline_days": deadline, "regions": regions}
 
 
 # ----------------------------------------------------------------------------
@@ -176,13 +284,13 @@ REGIONS = {
 }
 
 SEARCH_SYSTEM = f"""You are an experienced buyer for Megatitan, a steel fabrication company in
-Beclean, Romania. Using web search and web fetch, find where the requested product can be bought
-and at what price.
+Beclean, Romania. Using browser search, find where the requested product can be bought and at
+what price.
 
 How to work:
 - Search with the suggested queries (or better ones). Look for shops, distributors, manufacturers
   and B2B sites that SHOW A PRICE.
-- Open the product pages with web_fetch to read the real price, unit, VAT, stock and delivery.
+- Open the product pages to read the real price, unit, VAT, stock and delivery.
   Do not take prices from search snippets.
 - Aim for {settings.TARGET_SELLERS} DIFFERENT sellers. Several sellers matter more than many
   products from one shop.
@@ -206,7 +314,7 @@ For each offer report:
 If a good seller only shows "preț la cerere", include it with price null.
 Never invent prices, sellers or URLs: every url must be a product page you actually saw.
 
-Finish with ONLY this JSON list (it may be empty) between the tags:
+Finish with ONLY this JSON list (it may be empty) between the tags, with no citation marks:
 <result>
 [{{"seller": "...", "seller_country": "RO", "product_name": "...", "url": "https://...",
   "price": 12.5, "currency": "RON", "price_unit": "buc", "pack_size": null,
@@ -244,50 +352,34 @@ def _search_prompt(req: dict, region: str, skip: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _tools(region: str) -> list[dict]:
-    search = {"type": "web_search_20260318", "name": "web_search",
-              "max_uses": settings.MAX_WEB_SEARCHES_PER_REGION}
-    if region == "RO":
-        search["user_location"] = {"type": "approximate", "country": "RO",
-                                   "timezone": "Europe/Bucharest"}
-    fetch = {"type": "web_fetch_20260318", "name": "web_fetch",
-             "max_uses": settings.MAX_PAGES_PER_REGION,
-             "max_content_tokens": settings.MAX_PAGE_TOKENS}
-    return [search, fetch]
-
-
-def search_region(client: anthropic.Anthropic, req: dict, region: str, skip: list[str],
+def search_region(client: Client, req: dict, region: str, skip: list[str],
                   usage: Usage) -> Iterator[Progress | Found]:
-    """Caută într-o regiune. Trimite pe parcurs ce face (Progress), apoi rezultatul (Found)."""
-    messages: list[dict] = [{"role": "user", "content": _search_prompt(req, region, skip)}]
-    container = None
-    msg = None
-    for _ in range(6):  # „pause_turn" = căutare lungă; trimitem înapoi ca să continue
-        kwargs: dict = dict(model=settings.MODEL, max_tokens=16000, system=SEARCH_SYSTEM,
-                            messages=messages, tools=_tools(region))
-        if container:
-            kwargs["container"] = container
-        with client.messages.stream(**kwargs) as stream:
-            for event in stream:
-                if event.type == "content_block_stop" and event.content_block.type == "server_tool_use":
-                    step = _describe(event.content_block)
-                    if step:
-                        yield Progress(step)
-            msg = stream.get_final_message()
-        usage.add(msg)
-        if getattr(msg, "container", None):
-            container = msg.container.id
-        if msg.stop_reason != "pause_turn":
-            break
-        messages.append({"role": "assistant", "content": msg.content})
+    """Caută într-o regiune. Anunță pe parcurs ce face (Progress), apoi rezultatul (Found).
 
-    if msg is None or msg.stop_reason == "pause_turn":
-        yield Found(problem="Căutarea a durat prea mult și a fost oprită.")
-        return
-    if msg.stop_reason == "refusal":
-        yield Found(problem="AI-ul a refuzat căutarea.")
-        return
-    text = "".join(b.text for b in msg.content if b.type == "text")
+    Încearcă întâi modelul mare; dacă limita lui pe azi s-a terminat, trece pe cel mic.
+    """
+    messages = [{"role": "system", "content": SEARCH_SYSTEM},
+                {"role": "user", "content": _search_prompt(req, region, skip)}]
+    models = list(settings.SEARCH_MODELS)
+    message, format_errors = None, 0
+    while message is None:
+        body = {"model": models[0], "messages": messages, "tools": [{"type": "browser_search"}],
+                "tool_choice": "required", "reasoning_effort": "low",
+                "max_completion_tokens": settings.MAX_ANSWER_TOKENS}
+        try:
+            message = _chat_waiting(client, body, usage)
+        except GroqError as e:
+            if e.kind == "output" and format_errors < 2:
+                format_errors += 1  # răspuns în format greșit: mai încercăm o dată
+                continue
+            if e.kind == "day" and len(models) > 1:
+                yield Progress("Limita pe azi a modelului mare s-a terminat; trec pe modelul mic.")
+                models.pop(0)
+                continue
+            raise
+    for step in _steps(message or {}):
+        yield Progress(step)
+    text = re.sub(r"【[^】]*】", "", (message or {}).get("content") or "")
     try:
         offers = _extract_json(text)
     except ValueError:
@@ -296,13 +388,33 @@ def search_region(client: anthropic.Anthropic, req: dict, region: str, skip: lis
     yield Found(offers=[o for o in offers if isinstance(o, dict)])
 
 
-def _describe(block) -> str | None:
-    data = block.input if isinstance(block.input, dict) else {}
-    if block.name == "web_search" and data.get("query"):
-        return f"Caut: „{data['query']}”"
-    if block.name == "web_fetch" and data.get("url"):
-        return f"Citesc pagina: {urlparse(data['url']).netloc.removeprefix('www.')}"
-    return None
+def _chat_waiting(client: Client, body: dict, usage: Usage) -> dict:
+    """La limita pe minut așteptăm puțin și mai încercăm (de cel mult 2 ori)."""
+    for attempt in range(3):
+        try:
+            return client.chat(body, usage)
+        except GroqError as e:
+            if e.kind != "minute" or attempt == 2 or e.wait_seconds > 60:
+                raise
+            time.sleep(e.wait_seconds + 1)
+    raise GroqError("minute", "Limita gratuită Groq pe minut a fost atinsă.")
+
+
+def _steps(message: dict) -> list[str]:
+    """Ce a făcut AI-ul: ce a căutat și ce pagini a deschis."""
+    out: list[str] = []
+    for tool in message.get("executed_tools") or []:
+        try:
+            args = json.loads(tool.get("arguments") or "{}")
+        except ValueError:
+            args = {}
+        if tool.get("name") == "browser.search" and args.get("query"):
+            out.append(f"Caut: „{args['query']}”")
+        elif tool.get("name") == "browser.open":
+            m = re.search(r"'url': '([^']+)'", str(tool.get("search_results") or ""))
+            if m:
+                out.append(f"Citesc pagina: {urlparse(m.group(1)).netloc.removeprefix('www.')}")
+    return list(dict.fromkeys(out))  # fără repetări
 
 
 def _extract_json(text: str) -> list:

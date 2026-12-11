@@ -14,7 +14,6 @@ import time
 import uuid
 from pathlib import Path
 
-import anthropic
 import pandas as pd
 import streamlit as st
 
@@ -100,7 +99,9 @@ def duration(seconds: int) -> str:
 
 
 def cost_line(m: dict) -> str:
-    parts = [f"Cost căutare: {m['cost']:.2f} $".replace(".", ",")]
+    parts = ["Gratuit (Groq)"]
+    if m.get("requests_left") is not None:
+        parts.append(f"cereri AI rămase azi: {m['requests_left']}")
     if m.get("seconds"):
         parts.append(duration(m["seconds"]))
     if m.get("fx"):
@@ -196,7 +197,7 @@ def render_results(m: dict) -> None:
     if m.get("saved_at"):
         with st.container(horizontal=True, vertical_alignment="center"):
             st.caption(f"Rezultate salvate de la {m['saved_at'].replace('T', ' ')[:16]} "
-                       "(fără cost nou).")
+                       "(nu consumă din limita gratuită).")
             st.button("Caută din nou", icon=":material/refresh:", type="tertiary",
                       key=f"again_{m['id']}", on_click=search_again, args=(m["request"],))
     unit = m["request"]["unit"]
@@ -285,7 +286,7 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
 
     def finish(**fields) -> dict:
         reply.update(steps=steps, seconds=max(1, round(time.monotonic() - started)),
-                     cost=usage.usd(), **fields)
+                     requests_left=usage.requests_left_today, **fields)
         return reply
 
     with st.chat_message("assistant", avatar=ASSISTANT):
@@ -352,14 +353,10 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
             work.update(label=f"Gata în {duration(round(time.monotonic() - started))}",
                         state="complete", expanded=False)
             return finish(kind="results", request=req, **payload)
-        except anthropic.AuthenticationError:
-            problem = "Cheia Claude din fișierul .env nu este validă."
-        except anthropic.RateLimitError:
-            problem = "Prea multe cereri deodată. Încearcă din nou peste un minut."
-        except anthropic.APIConnectionError:
-            problem = "Nu mă pot conecta la internet sau la serviciul Claude."
-        except anthropic.APIStatusError as e:
-            problem = f"Serviciul Claude a răspuns cu o eroare ({e.status_code}). Încearcă din nou."
+        except agent.GroqError as e:
+            problem = str(e)
+            if e.kind == "minute":
+                problem += " Încearcă din nou peste un minut."
         except Exception as e:  # orice altceva: arătăm pe scurt, nu blocăm aplicația
             problem = f"Ceva n-a mers: {e}"
         work.update(label="Căutarea nu a reușit", state="error", expanded=False)
@@ -395,8 +392,8 @@ with st.sidebar:
 ready = agent.has_key()
 if not ready:
     st.warning("Adaugă în fișierul `.env` din folderul aplicației linia "
-               "`ANTHROPIC_API_KEY=...`, apoi reîncarcă pagina. Cheia se ia de pe "
-               "console.anthropic.com → API Keys.", title="Lipsește cheia Claude",
+               "`GROQ_API_KEY=...`, apoi reîncarcă pagina. Cheia se ia gratuit de pe "
+               "console.groq.com → API Keys.", title="Lipsește cheia Groq",
                icon=":material/key:")
 
 submission = st.chat_input("Ce vrei să cumperi? ex: 1000 buc ochelari de protectie, livrare in max 30 zile",

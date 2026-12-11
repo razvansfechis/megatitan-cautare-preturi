@@ -42,7 +42,8 @@ def fake_understand(client, conversation, usage):
 
 
 def fake_search(client, req, region, skip, usage):
-    usage.web_searches += 3
+    usage.requests += 1
+    usage.requests_left_today = 997
     yield agent.Progress("Caut: „ochelari protectie”")
     yield agent.Found(offers=[dict(o) for o in OFFERS])
 
