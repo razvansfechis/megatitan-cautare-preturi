@@ -17,6 +17,9 @@ TARGET_SELLERS = 8   # câți furnizori diferiți încearcă să găsească
 ENOUGH_OFFERS = 4    # dacă România dă atâtea oferte bune, nu mai caută în UE (economisim limita)
 
 # --- Livrare și monedă ------------------------------------------------------
+# Prețurile se arată cu o zecimală. Sub această valoare (în lei) păstrăm până la 3 zecimale,
+# ca un preț mic (ex. 0,04 lei/buc) să nu apară 0.
+SMALL_PRICE = 1.0
 DELIVERY_LOCATION = "Beclean, Bistrița-Năsăud, România"
 CURRENCY = "RON"  # toate prețurile se afișează în lei, fără TVA
 

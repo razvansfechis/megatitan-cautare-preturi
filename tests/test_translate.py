@@ -50,6 +50,19 @@ class TranslateTest(unittest.TestCase):
         result = agent.translate(client, offers(), agent.Usage())
         self.assertEqual(result[1]["product_name"], "Védőszemüveg EN 166")
 
+    def test_offer_without_country_is_translated(self):
+        offer = {"seller": "Shop", "seller_country": "", "product_name": "Schutzbrille",
+                 "delivery_text": "3-4 Wochen"}
+        reply = {"items": [{"id": 0, "product_name": "Ochelari de protecție", "availability": "",
+                            "delivery_text": "3-4 săptămâni", "mismatches": "", "notes": ""}]}
+        result = agent.translate(FakeClient(reply), [offer], agent.Usage())
+        self.assertEqual(result[0]["product_name"], "Ochelari de protecție")
+
+    def test_failure_is_reported_when_strict(self):
+        client = FakeClient(error=agent.GroqError("day", "limită"))
+        with self.assertRaises(agent.GroqError):
+            agent.translate(client, offers(), agent.Usage(), strict=True)
+
     def test_romanian_only_needs_no_request(self):
         client = FakeClient()
         agent.translate(client, offers()[:1], agent.Usage())
