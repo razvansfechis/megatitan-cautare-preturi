@@ -118,5 +118,38 @@ class Offers(unittest.TestCase):
         self.assertEqual(prices.check_page("file:///C:/x", 10), prices.MISSING)
 
 
+class Romanian(unittest.TestCase):
+    def test_delivery_and_stock_words(self):
+        self.assertEqual(prices.in_romanian("3-4 tygodnie"), "3-4 săptămâni")
+        self.assertEqual(prices.in_romanian("1-2 Wochen"), "1-2 săptămâni")
+        self.assertEqual(prices.in_romanian("2-3 munkanap"), "2-3 zile lucrătoare")
+        self.assertEqual(prices.in_romanian("5 dni roboczych"), "5 zile lucrătoare")
+        self.assertEqual(prices.in_romanian("auf Lager"), "în stoc")
+        self.assertEqual(prices.in_romanian("out of stock"), "stoc epuizat")
+        self.assertEqual(prices.in_romanian("1-3 zile"), "1-3 zile")      # româna rămâne la fel
+        self.assertEqual(prices.in_romanian("la comandă"), "la comandă")
+        self.assertEqual(prices.in_romanian(None), "")
+
+    def test_croatian_delivery(self):
+        self.assertEqual(prices.in_romanian("3-4 tjedna"), "3-4 săptămâni")
+        self.assertEqual(prices.in_romanian("5-7 radnih dana"), "5-7 zile lucrătoare")
+
+    def test_seller_without_country(self):
+        self.assertEqual(prices.seller_name("Draeger (Germany)"), "Draeger")
+        self.assertEqual(prices.seller_name("Firma (Grup) SRL"), "Firma (Grup) SRL")
+
+    def test_country_names(self):
+        self.assertEqual(prices.country_name("pl"), "Polonia")
+        self.assertEqual(prices.country_name("DE"), "Germania")
+        self.assertEqual(prices.country_name(""), "–")
+        self.assertEqual(prices.country_name("XX"), "XX")
+
+    def test_short_price(self):
+        self.assertEqual(prices.short_price(12.345), 12.3)     # o zecimală
+        self.assertEqual(prices.short_price(0.0412), 0.041)    # preț mic: păstrează zecimalele
+        self.assertEqual(prices.short_price(0.35), 0.35)
+        self.assertIsNone(prices.short_price(None))
+
+
 if __name__ == "__main__":
     unittest.main()

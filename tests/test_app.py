@@ -16,6 +16,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 import agent  # noqa: E402
 import prices  # noqa: E402
+import storage  # noqa: E402
 
 APP = str(ROOT / "app.py")
 
@@ -113,6 +114,57 @@ class AppScreen(unittest.TestCase):
         again[0].click().run()
         self.assertFalse(at.exception)
         self.assertEqual(len(at.dataframe), 6)  # trei căutări, fiecare cu două tabele
+
+    def test_table_in_romanian_with_country_and_one_decimal(self):
+        polish = {"seller": "Sklep PL", "seller_country": "PL", "product_name": "Okulary ochronne",
+                  "url": "https://sklep.pl/o", "price": 3.37, "currency": "EUR",
+                  "price_unit": "buc", "vat_included": True, "delivery_days": 28,
+                  "delivery_text": "3-4 tygodnie", "availability": "na stanie",
+                  "spec_match": "full"}
+
+        def search(client, req, region, skip, usage):
+            yield agent.Found(offers=[dict(OFFERS[1]), polish])
+
+        with patch("agent.search_region", side_effect=search):
+            at = self.app()
+            at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        self.assertFalse(at.exception)
+        table = at.dataframe[0].value.set_index("Furnizor")
+        self.assertEqual(table.loc["Sklep PL", "Țara"], "Polonia")
+        self.assertEqual(table.loc["Ieftin SRL", "Țara"], "România")
+        self.assertEqual(table.loc["Sklep PL", "Livrare"], "3-4 săptămâni")
+        self.assertEqual(table.loc["Sklep PL", "Stoc"], "în stoc")
+        for col in ("Preț / unit", "Total"):
+            for v in table[col]:
+                self.assertEqual(v, round(v, 1))  # cel mult o zecimală (prețuri peste 1 leu)
+
+    def test_delete_one_search(self):
+        storage.save_chat("vechi", "Discuri de debitare · 200 buc",
+                          [{"id": "1", "role": "user", "content": "200 buc disc debitare"}])
+        at = self.app()
+        at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        self.assertEqual(len(storage.recent_chats()), 2)
+        open_cid = [c for c, _ in storage.recent_chats() if c != "vechi"][0]
+
+        # Renunță: nu se șterge nimic
+        at.button(key="delete_vechi").click().run()
+        [b for b in at.button if b.label == "Renunță"][0].click().run()
+        self.assertEqual(len(storage.recent_chats()), 2)
+
+        # Ștergem doar căutarea veche; cea deschisă rămâne pe ecran
+        at.button(key="delete_vechi").click().run()
+        self.assertFalse(at.exception)
+        [b for b in at.button if b.label == "Șterge"][0].click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual([c for c, _ in storage.recent_chats()], [open_cid])
+        self.assertTrue(at.dataframe)
+
+        # Ștergem și căutarea deschisă: pagina revine la început
+        at.button(key=f"delete_{open_cid}").click().run()
+        [b for b in at.button if b.label == "Șterge"][0].click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(storage.recent_chats(), [])
+        self.assertEqual(at.title[0].value, "Ce vrei să cumperi?")
 
     def test_missing_key_warning(self):
         with patch("agent.has_key", return_value=False):

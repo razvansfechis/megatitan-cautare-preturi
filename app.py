@@ -109,8 +109,11 @@ def md_text(text: str) -> str:
 
 
 def lei(value: float) -> str:
-    """4200.5 -> „4.200,50 lei"."""
-    s = f"{value:,.2f}".replace(",", " ").replace(".", ",").replace(" ", ".")
+    """4200.54 -> „4.200,5 lei"; 4200 -> „4.200 lei"; 0.0412 -> „0,041 lei"."""
+    s = f"{value:,.{prices.price_decimals(value)}f}"
+    s = s.replace(",", " ").replace(".", ",").replace(" ", ".")
+    if "," in s:
+        s = s.rstrip("0").rstrip(",")  # fără zerouri inutile la final
     return f"{s} lei"
 
 
@@ -137,12 +140,13 @@ def cost_line(m: dict) -> str:
 def offers_table(rows: list[dict], unit: str) -> tuple[pd.DataFrame, dict]:
     df = pd.DataFrame({
         "#": range(1, len(rows) + 1),
-        "Furnizor": [r["seller"] for r in rows],
+        "Furnizor": [prices.seller_name(r["seller"]) for r in rows],
+        "Țara": [prices.country_name(r.get("country")) for r in rows],
         "Produs": [r["product"] for r in rows],
-        "Preț / unit": [r["unit_price"] for r in rows],
-        "Total": [r["total"] for r in rows],
-        "Livrare": [r["delivery"] for r in rows],
-        "Stoc": [r["stock"] for r in rows],
+        "Preț / unit": [prices.short_price(r["unit_price"]) for r in rows],
+        "Total": [prices.short_price(r["total"]) for r in rows],
+        "Livrare": [prices.in_romanian(r["delivery"]) for r in rows],
+        "Stoc": [prices.in_romanian(r["stock"]) for r in rows],
         "Specificații": [[r["match"]] for r in rows],
         "Preț pe pagină": [[r["checked"]] for r in rows],
         "Rating Google": [r.get("rating") or "–" for r in rows],
@@ -174,10 +178,11 @@ def offers_table(rows: list[dict], unit: str) -> tuple[pd.DataFrame, dict]:
 
 def others_table(rows: list[dict]) -> pd.DataFrame:
     return pd.DataFrame({
-        "Furnizor": [r["seller"] for r in rows],
+        "Furnizor": [prices.seller_name(r["seller"]) for r in rows],
+        "Țara": [prices.country_name(r.get("country")) for r in rows],
         "Produs": [r["product"] for r in rows],
         "Motiv": [r["reason"] for r in rows],
-        "Livrare": [r["delivery"] for r in rows],
+        "Livrare": [prices.in_romanian(r["delivery"]) for r in rows],
         "Observații": [" · ".join(x for x in (r["mismatches"], r["notes"]) if x) for r in rows],
         "Site": [domain(r["url"]) for r in rows],
         "Link": [safe_url(r["url"]) for r in rows],
@@ -406,6 +411,21 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
 # Bara din stânga: căutare nouă + istoric
 # ----------------------------------------------------------------------------
 
+
+@st.dialog("Ștergi căutarea?", icon=":material/delete:")
+def confirm_delete(cid: str, title: str) -> None:
+    st.markdown(f"**{md_text(title)}** dispare din listă. Nu se mai poate recupera.")
+    with st.container(horizontal=True, horizontal_alignment="right"):
+        if st.button("Renunță"):
+            st.rerun()
+        if st.button("Șterge", type="primary", icon=":material/delete:"):
+            storage.delete_chat(cid)
+            if cid == chat_id():
+                new_chat()  # era deschisă: pagina rămâne goală
+            st.rerun()
+
+
+to_delete = None
 with st.sidebar:
     st.button("Căutare nouă", icon=":material/add:", width="stretch", on_click=new_chat)
     st.space("small")
@@ -418,10 +438,17 @@ with st.sidebar:
             if query and prices.plain(query) not in prices.plain(title):
                 continue
             shown += 1
-            st.button(f"**{title}**" if cid == chat_id() else title, type="tertiary", wrap=False,
-                      key=f"chat_{cid}", on_click=open_chat, args=(cid,))
+            name, trash = st.columns([0.85, 0.15], gap=None, vertical_alignment="center")
+            name.button(f"**{title}**" if cid == chat_id() else title, type="tertiary", wrap=False,
+                        key=f"chat_{cid}", on_click=open_chat, args=(cid,))
+            if trash.button("", icon=":material/delete:", type="tertiary", key=f"delete_{cid}",
+                            help="Șterge această căutare"):
+                to_delete = (cid, title)
         if not shown:
             st.caption("Nimic încă." if not query else "Nicio căutare găsită.")
+
+if to_delete:
+    confirm_delete(*to_delete)
 
 
 # ----------------------------------------------------------------------------

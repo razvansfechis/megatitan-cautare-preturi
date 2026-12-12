@@ -193,6 +193,102 @@ def to_ron(amount: float | None, currency: str | None, rates: dict[str, float]) 
 
 
 # ----------------------------------------------------------------------------
+# Totul în română: numele țărilor, termenele de livrare și stocul
+# ----------------------------------------------------------------------------
+
+COUNTRIES = {
+    "RO": "România", "HU": "Ungaria", "PL": "Polonia", "DE": "Germania", "AT": "Austria",
+    "IT": "Italia", "CZ": "Cehia", "SK": "Slovacia", "BG": "Bulgaria", "SI": "Slovenia",
+    "HR": "Croația", "ES": "Spania", "FR": "Franța", "NL": "Olanda", "BE": "Belgia",
+    "PT": "Portugalia", "GR": "Grecia", "SE": "Suedia", "DK": "Danemarca", "FI": "Finlanda",
+    "IE": "Irlanda", "LT": "Lituania", "LV": "Letonia", "EE": "Estonia", "LU": "Luxemburg",
+    "CY": "Cipru", "MT": "Malta", "MD": "Moldova", "RS": "Serbia", "UA": "Ucraina",
+    "TR": "Turcia", "CN": "China", "GB": "Marea Britanie", "UK": "Marea Britanie",
+    "CH": "Elveția", "NO": "Norvegia", "US": "SUA", "IN": "India", "JP": "Japonia",
+    "KR": "Coreea de Sud", "TW": "Taiwan",
+}
+
+
+def country_name(code: str | None) -> str:
+    """„PL" -> „Polonia". Codurile necunoscute rămân cum sunt; lipsă -> „–"."""
+    code = (code or "").strip().upper()[:2]
+    return COUNTRIES.get(code, code or "–")
+
+
+# Cuvintele din alte limbi care apar des la livrare și stoc. AI-ul traduce oricum textele;
+# lista aceasta e plasa de siguranță (și repară rezultatele vechi, salvate înainte).
+# Ordinea contează: expresiile lungi înaintea cuvintelor simple.
+_RO_WORDS = [
+    # stoc
+    (r"not in stock|out of stock|sold out|nicht (?:auf lager|lieferbar)|ausverkauft|"
+     r"brak w magazynie|niedostępn\w*|nincs raktáron|není skladem|esaurit\w*|"
+     r"non disponibil\w*|agotad\w*|rupture de stock", "stoc epuizat"),
+    (r"in stock|on stock|auf lager|lagernd|na stanie|na magazynie|w magazynie|dostępn\w*|"
+     r"raktáron|raktárról|skladem|na skladě|disponibil\w* (?:in|a) magazzino|in magazzino|"
+     r"en stock|na zalihi|na skladištu|na zalogi|na sklade|skladom|в наличност", "în stoc"),
+    (r"available|disponible|verfügbar|lieferbar|dostupno|dostopno|dostupné", "disponibil"),
+    (r"on request|upon request|auf anfrage|na zamówienie|na zapytanie|rendelésre|"
+     r"na objednávku|su richiesta|bajo pedido|sur demande", "la cerere"),
+    (r"lieferzeit|delivery time|czas (?:dostawy|realizacji)|szállítási idő|dodací lhůta|"
+     r"tempi di consegna|plazo de entrega|délai de livraison", "livrare"),
+    # zile lucrătoare
+    (r"business days?|working days?|werktage?n?|arbeitstage?n?|dni robocz\w*|dzień roboczy|"
+     r"munkanap\w*|pracovní(?:ch)? dn[ůíy]|giorni lavorativi|días hábiles|días laborables|"
+     r"jours ouvrés|jours ouvrables|werkdagen|radnih dana|radna dana|delovnih dni|delovni dnevi|"
+     r"pracovných dní|работни дни", "zile lucrătoare"),
+    # săptămâni / luni / zile
+    (r"weeks|wochen|tygodni\w*|hetek|hét|týdn[ůy]|týdny|settimane|semanas|semaines|weken|"
+     r"tjedna|tjedni|tednov|tedna|tedni|týždn[eií]\w*|седмици|недели", "săptămâni"),
+    (r"week|woche|tydzień|týden|settimana|semana|semaine|tjedan|teden|týždeň|седмица",
+     "săptămână"),
+    (r"months|monate[n]?|miesi[ęą]c[ey]|miesięcy|hónap\w*|měsíc[eů]\w*|mesi|meses|mois|maanden",
+     "luni"),
+    (r"month|monat|miesiąc|měsíc", "lună"),
+    (r"days|tage[n]?|dni|napok|nap|dn[ůy]|dní|giorni|días|jours|dagen|dana|dnevi|дни|дена",
+     "zile"),
+    (r"day|tag|dzień|den|giorno|día|jour|dag|dan|ден", "zi"),
+]
+_RO_PATTERNS = [(re.compile(rf"(?<!\w)(?:{p})(?!\w)", re.I), ro) for p, ro in _RO_WORDS]
+
+
+def in_romanian(text: str | None) -> str:
+    """„3-4 tygodnie" -> „3-4 săptămâni", „auf Lager" -> „în stoc". Textul românesc rămâne la fel."""
+    text = str(text or "").strip()
+    for pattern, ro in _RO_PATTERNS:
+        text = pattern.sub(ro, text)
+    return text
+
+
+_COUNTRY_WORDS = {
+    "germany", "deutschland", "italy", "italia", "croatia", "hrvatska", "poland", "polska",
+    "hungary", "magyarország", "austria", "österreich", "czechia", "czech republic", "slovakia",
+    "bulgaria", "slovenia", "spain", "france", "netherlands", "belgium", "portugal", "greece",
+    "romania", "românia", "turkey", "türkiye", "china", "uk", "united kingdom", "usa",
+    "switzerland", "eu", *{c.lower() for c in COUNTRIES}, *{n.lower() for n in COUNTRIES.values()},
+}
+_TRAILING = re.compile(r"\s*[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$")
+
+
+def seller_name(name: str | None) -> str:
+    """„Draeger (Germany)" -> „Draeger": țara are coloana ei, nu stă lipită de nume."""
+    name = str(name or "").strip()
+    m = _TRAILING.search(name)
+    if m and m.group(1).lower() in _COUNTRY_WORDS and m.start() > 0:
+        name = name[: m.start()].strip()
+    return name or "?"
+
+
+def price_decimals(value: float) -> int:
+    """Câte zecimale arătăm: una de obicei, până la 3 la prețurile foarte mici (sub 1 leu)."""
+    return 3 if abs(value) < settings.SMALL_PRICE else 1
+
+
+def short_price(value: float | None) -> float | None:
+    """12.345 -> 12.3; dar 0.0412 -> 0.041 (prețurile mici își păstrează zecimalele)."""
+    return None if value is None else round(value, price_decimals(value))
+
+
+# ----------------------------------------------------------------------------
 # O ofertă găsită de AI -> rând de tabel, cu prețul în lei fără TVA pentru cantitatea cerută
 # ----------------------------------------------------------------------------
 
@@ -231,17 +327,17 @@ def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
     delivery_days = to_number(offer.get("delivery_days"))
     deadline = to_number(request.get("deadline_days")) or 0
     return {
-        "seller": offer.get("seller") or "?",
+        "seller": seller_name(offer.get("seller")),
         "country": country,
         "product": offer.get("product_name") or "",
         "url": offer.get("url") or "",
         "unit_price": round(unit_price, 4) if unit_price is not None else None,
         "total": round(total, 2) if total is not None else None,
-        "delivery": offer.get("delivery_text") or ("neprecizat" if delivery_days is None
-                                                   else f"{delivery_days:g} zile"),
+        "delivery": in_romanian(offer.get("delivery_text")) or (
+            "neprecizat" if delivery_days is None else f"{delivery_days:g} zile"),
         "delivery_days": delivery_days,
         "late": bool(deadline and delivery_days and delivery_days > deadline),
-        "stock": offer.get("availability") or "",
+        "stock": in_romanian(offer.get("availability")),
         "match": {"full": "Complet", "partial": "Parțial", "no": "Nu"}.get(
             offer.get("spec_match"), "Parțial"),
         "mismatches": offer.get("mismatches") or "",
