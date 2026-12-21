@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 import agent
+import contacts
 import prices
 import ratings
 import settings
@@ -71,6 +72,10 @@ def open_chat(cid: str) -> None:
 
 def search_again(request: dict) -> None:
     st.session_state.force_request = request
+
+
+def find_suppliers(message_id: str) -> None:
+    st.session_state.find_suppliers = message_id
 
 
 def retry() -> None:
@@ -189,7 +194,49 @@ def others_table(rows: list[dict]) -> pd.DataFrame:
     })
 
 
+def calls_table(rows: list[dict]) -> pd.DataFrame:
+    return pd.DataFrame({
+        "Furnizor": [s["seller"] for s in rows],
+        "Telefon": [s["phone"] or "–" for s in rows],
+        "Telefon pe site": [s["phone_status"] for s in rows],
+        "Localitate": [s["city"] for s in rows],
+        "Ce vinde": [s["sells"] for s in rows],
+        "Observații": [s["notes"] for s in rows],
+        "Site": [domain(s["url"]) for s in rows],
+        "Link": [safe_url(s["url"]) for s in rows],
+    })
+
+
+def render_calls(m: dict) -> None:
+    """Furnizorii care nu afișează prețul, cu telefon, ca să-i sune echipa."""
+    rows = m.get("suppliers") or []
+    st.markdown(f"**De sunat ({len(rows)})**" if rows else "**De sunat**")
+    if rows:
+        df = calls_table(rows)
+        df["Telefon pe site"] = [[x] for x in df["Telefon pe site"]]
+        st.dataframe(df, hide_index=True, key=f"calls_{m['id']}", column_config={
+            "Furnizor": st.column_config.TextColumn(pinned=True),
+            "Telefon": st.column_config.TextColumn(pinned=True, width=215),
+            "Telefon pe site": st.column_config.MultiselectColumn(
+                options=[contacts.ON_SITE, contacts.UNCONFIRMED, contacts.NOT_FOUND],
+                color=["#1a7f37", "#bf8700", "#cf222e"],
+                help="Verificat = am găsit numărul pe site-ul furnizorului. Neconfirmat = l-a dat "
+                     "AI-ul, dar nu l-am găsit pe site. Negăsit = caută-l pe site."),
+            "Link": st.column_config.LinkColumn(display_text="Deschide"),
+        }, alt="Furnizori fără preț pe site, cu numere de telefon")
+    if m.get("suppliers_problem"):
+        st.warning(m["suppliers_problem"], icon=":material/error:")
+    if not m.get("suppliers_searched"):
+        st.button("Caută furnizori angro", icon=":material/call:", key=f"suppliers_{m['id']}",
+                  on_click=find_suppliers, args=(m["id"],), disabled=not agent.has_key(),
+                  help="Producători și distribuitori care vând în cantități mari și nu au prețuri "
+                       "pe site. Folosește încă o căutare din limita zilnică.")
+    elif not rows:
+        st.caption("Nu am găsit furnizori angro pentru acest produs.")
+
+
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+PHONES = re.compile(r"\+\d{8,15}(, \+?[\d ]+)*")  # „+3612345678": rămâne telefon, fără „'"
 
 
 def safe_cell(value):
@@ -197,7 +244,7 @@ def safe_cell(value):
 
     „=HYPERLINK(...)" ar deveni un link ascuns; cu „'" în față, Excel îl arată ca text simplu.
     """
-    if isinstance(value, str) and value.startswith(FORMULA_START):
+    if isinstance(value, str) and value.startswith(FORMULA_START) and not PHONES.fullmatch(value):
         return "'" + value
     return value
 
@@ -212,8 +259,8 @@ def excel_bytes(m: dict) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xl:
         df, _ = offers_table(m["offers"], unit)
-        df["Specificații"] = df["Specificații"].str[0]
-        df["Preț pe pagină"] = df["Preț pe pagină"].str[0]
+        df["Specificații"] = [x[0] for x in df["Specificații"]]
+        df["Preț pe pagină"] = [x[0] for x in df["Preț pe pagină"]]
         df = df.rename(columns={"Preț / unit": f"Preț / {unit} (lei, fără TVA)",
                                 "Total": "Total (lei, fără TVA)"})
         if not ratings.enabled():
@@ -221,6 +268,8 @@ def excel_bytes(m: dict) -> bytes:
         safe_df(df).to_excel(xl, sheet_name="Oferte", index=False)
         if m["others"]:
             safe_df(others_table(m["others"])).to_excel(xl, sheet_name="Alte rezultate", index=False)
+        if m.get("suppliers"):
+            safe_df(calls_table(m["suppliers"])).to_excel(xl, sheet_name="De sunat", index=False)
         pd.DataFrame({
             "Câmp": ["Produs", "Cantitate", "Termen livrare", "Specificații", "Căutat la", "Curs"],
             "Valoare": [req["product"], f"{req['quantity']:g} {unit}",
@@ -260,11 +309,12 @@ def render_results(m: dict) -> None:
                          column_config={"Link": st.column_config.LinkColumn(display_text="Deschide")},
                          key=f"others_{m['id']}",
                          alt="Rezultate puse deoparte, cu motivul pentru fiecare")
+    render_calls(m)
     with st.container(horizontal=True, vertical_alignment="center",
                       horizontal_alignment="distribute"):
         st.caption(cost_line(m) + ". Prețuri în lei, fără TVA. Verifică oferta pe link înainte "
                    "de comandă.")
-        if m["offers"] or m["others"]:
+        if m["offers"] or m["others"] or m.get("suppliers"):
             st.download_button("Excel", data=lambda: excel_bytes(m), icon=":material/download:",
                                file_name=f"oferte_{prices.plain(m['request']['product'])[:30]}.xlsx",
                                mime="application/vnd.openxmlformats-officedocument."
@@ -319,6 +369,41 @@ def results_message(req: dict, good: list[dict]) -> tuple[str, str]:
         f"Cea mai ieftină ofertă: {md_text(good[0]['seller'])}, {lei(good[0]['total'])}." if good else
         "Nicio ofertă cu preț.")
     return text, summary
+
+
+def phones_label(suppliers: list[dict]) -> str:
+    return f"Telefoane: {sum(bool(s['phone']) for s in suppliers)} din {len(suppliers)} furnizori"
+
+
+def add_suppliers(m: dict) -> None:
+    """Caută furnizori angro pentru o căutare deja făcută și îi adaugă la lista „De sunat"."""
+    req, known = m["request"], m.get("suppliers") or []
+    m.pop("suppliers_problem", None)
+    with st.chat_message("assistant", avatar=ASSISTANT):
+        work = st.status(":shimmer[Caut furnizori angro]", type="compact", expanded=True)
+        lines, log = work.empty(), []
+        try:
+            usage, found = agent.Usage(), agent.Found()
+            skip = sorted({r["seller"] for r in [*m["offers"], *known]})
+            for event in agent.search_suppliers(agent.make_client(), req, skip, usage):
+                if isinstance(event, agent.Progress):
+                    log.append(event.text)
+                    lines.markdown("\n".join(f"- {t}" for t in log[-6:]))
+                else:
+                    found = event
+            if usage.requests_left_today is not None:
+                m["requests_left"] = usage.requests_left_today
+            if found.problem:
+                m["suppliers_problem"] = found.problem + " Încearcă din nou."
+                return
+            work.update(label=":shimmer[Caut telefoanele pe site-urile lor]")
+            m["suppliers"] = contacts.call_list(found.offers, known)
+            m["suppliers_searched"] = True
+            storage.add_to_result(req, suppliers=m["suppliers"], suppliers_searched=True)
+        except agent.GroqError as e:
+            m["suppliers_problem"] = str(e)
+        except Exception as e:  # arătăm pe scurt, nu blocăm aplicația
+            m["suppliers_problem"] = f"Ceva n-a mers: {e}"
 
 
 def respond(history: list[dict], forced: dict | None = None) -> dict:
@@ -390,8 +475,17 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
             step.update(label=label, state="complete")
             steps.append({"label": label, "detail": "Prețul a fost găsit pe pagina furnizorului."})
 
+            no_price = contacts.from_offers(other)
+            suppliers = []
+            if no_price:
+                step = work.status(":shimmer[Caut telefoanele furnizorilor fără preț]", type="step")
+                suppliers = contacts.call_list(no_price)
+                label = phones_label(suppliers)
+                step.update(label=label, state="complete")
+                steps.append({"label": label, "detail": "Citite de pe site-urile furnizorilor."})
+
             text, summary = results_message(req, good)
-            payload = {"offers": good, "others": other, "fx": prices.fx_source(),
+            payload = {"offers": good, "others": other, "suppliers": suppliers, "fx": prices.fx_source(),
                        "content": text, "summary": summary}
             storage.save_result(req, payload)
             work.update(label=f"Gata în {duration(round(time.monotonic() - started))}",
@@ -467,6 +561,7 @@ submission = st.chat_input("Ce vrei să cumperi? ex: 1000 buc ochelari de protec
 history = messages()
 latest = history[-1] if history else None
 forced = st.session_state.pop("force_request", None)
+wants_suppliers = st.session_state.pop("find_suppliers", None)
 retrying = bool(st.session_state.pop("retry", False)) and latest is not None and latest["role"] == "user"
 prompt = submission or (latest["content"] if retrying and latest else None)
 
@@ -498,7 +593,12 @@ else:
                 st.button("Încearcă din nou", icon=":material/refresh:", type="tertiary",
                           on_click=retry)
 
-if forced is not None and ready:
+target = next((m for m in history if m["id"] == wants_suppliers), None)
+if target is not None and ready:
+    add_suppliers(target)
+    storage.save_chat(chat_id(), chat_title(history), history)
+    st.rerun()
+elif forced is not None and ready:
     text = f"Caută din nou: {forced['product']}, {forced['quantity']:g} {forced['unit']}"
     history.append({"id": new_id(), "role": "user", "content": text})
     with st.chat_message("user", avatar=USER):

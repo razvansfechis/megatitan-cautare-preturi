@@ -34,6 +34,19 @@ Dublu-clic pe **`run.bat`**. Prima dată durează un minut (instalează ce trebu
 Aplicația se deschide în browser la http://localhost:8501.
 Ca s-o oprești, închide fereastra neagră.
 
+## Furnizori de sunat
+
+Mulți furnizori angro nu au prețuri pe site. Sub oferte apare lista **„De sunat"**, cu
+numerele lor de telefon, ca să-i sune echipa:
+
+- Furnizorii fără preț găsiți la căutare apar automat și nu consumă nimic în plus din limită.
+- Butonul **„Caută furnizori angro"** caută și alți producători și distribuitori (din România,
+  dacă n-ai cerut altceva). Consumă încă o căutare din limita zilnică.
+- Telefon **Verificat** = numărul este pe site-ul furnizorului. **Neconfirmat** = l-a dat AI-ul,
+  dar nu l-am găsit pe site. **Negăsit** = caută-l pe site.
+
+Lista se descarcă și ea în Excel, pe foaia „De sunat".
+
 ## Exemple
 
 | Vrei să… | Scrii |
@@ -73,6 +86,7 @@ livrare prea lungă), cu motivul.
 | `app.py` | Ecranul: chat, tabel, istoric |
 | `agent.py` | AI-ul (Groq): înțelege cererea, caută pe internet, traduce în română |
 | `prices.py` | Fără AI: curs BCE, TVA, unități, verificare preț, ordonare |
+| `contacts.py` | Fără AI: telefoanele furnizorilor, citite de pe site-urile lor |
 | `storage.py` | Istoricul (`cautari.db`) |
 | `settings.py` | Toate setările: modele, câți furnizori, cote TVA, locul de livrare |
 

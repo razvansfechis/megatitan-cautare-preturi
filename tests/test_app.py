@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 import agent  # noqa: E402
+import contacts  # noqa: E402
 import prices  # noqa: E402
 import storage  # noqa: E402
 
@@ -54,6 +55,15 @@ def fake_check_all(rows):
         r["checked"] = prices.VERIFIED
 
 
+def fake_suppliers(client, req, skip, usage):
+    yield agent.Found(offers=[{"seller": "Angro SRL", "url": "https://angro.ro", "city": "Cluj",
+                               "phone": "0264 111 222", "sells": "Ochelari", "notes": ""}])
+
+
+def fake_phones(url, claimed=""):
+    return (["0264 111 222"], contacts.ON_SITE) if "angro" in url else ([], contacts.NOT_FOUND)
+
+
 class AppScreen(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -63,6 +73,9 @@ class AppScreen(unittest.TestCase):
             patch("agent.make_client", return_value=object()),
             patch("agent.understand", side_effect=fake_understand),
             patch("agent.search_region", side_effect=fake_search),
+            patch("agent.search_suppliers", side_effect=fake_suppliers),
+            patch("contacts.working_url", new=lambda url: url),
+            patch("contacts.find_phones", side_effect=fake_phones),
             patch("prices.check_all", side_effect=fake_check_all),
             patch("prices.fx_rates", return_value={"EUR": 1.0, "RON": 5.0}),
             patch.dict("os.environ", {"GOOGLE_PLACES_API_KEY": ""}),
@@ -113,7 +126,33 @@ class AppScreen(unittest.TestCase):
         again = [b for b in at.button if b.label == "Caută din nou"]
         again[0].click().run()
         self.assertFalse(at.exception)
-        self.assertEqual(len(at.dataframe), 6)  # trei căutări, fiecare cu două tabele
+        self.assertEqual(len(at.dataframe), 9)  # trei căutări, fiecare cu trei tabele
+
+    def suppliers_button(self, at):
+        return [b for b in at.button if b.label == "Caută furnizori angro"]
+
+    def test_call_list(self):
+        at = self.app()
+        at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        self.assertEqual(list(at.dataframe[2].value["Furnizor"]), ["La cerere SRL"])
+        self.suppliers_button(at)[0].click().run()
+        self.assertFalse(at.exception)
+        calls = at.dataframe[2].value
+        self.assertEqual(list(calls["Furnizor"]), ["Angro SRL", "La cerere SRL"])
+        self.assertEqual(list(calls["Telefon"]), ["0264 111 222", "–"])
+        self.assertFalse(self.suppliers_button(at))
+        at.chat_input[0].set_value("1000 bucati ochelari protectie").run()  # rezultat salvat
+        self.assertEqual(len(at.dataframe[5].value), 2)
+
+    def test_call_list_limit_reached_keeps_results(self):
+        at = self.app()
+        at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        with patch("agent.search_suppliers", side_effect=agent.GroqError("day", "Limită atinsă")):
+            self.suppliers_button(at)[0].click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.warning[0].value, "Limită atinsă")
+        self.assertEqual(len(at.dataframe), 3)
+        self.assertTrue(self.suppliers_button(at))
 
     def test_table_in_romanian_with_country_and_one_decimal(self):
         polish = {"seller": "Sklep PL", "seller_country": "PL", "product_name": "Okulary ochronne",

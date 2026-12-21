@@ -93,6 +93,16 @@ def save_result(req: dict, payload: dict) -> None:
                     (request_key(req), now(), json.dumps(payload, ensure_ascii=False)))
 
 
+def add_to_result(req: dict, **fields) -> None:
+    """Completează un rezultat salvat, fără să-i schimbe data (prețurile rămân la fel de vechi)."""
+    with _db() as con:
+        row = con.execute("SELECT payload FROM results WHERE key=?", (request_key(req),)).fetchone()
+        if row:
+            con.execute("UPDATE results SET payload=? WHERE key=?",
+                        (json.dumps({**json.loads(row[0]), **fields}, ensure_ascii=False),
+                         request_key(req)))
+
+
 # --- Ratinguri Google păstrate 30 de zile ------------------------------------
 
 

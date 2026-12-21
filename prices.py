@@ -353,13 +353,13 @@ def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
 # ----------------------------------------------------------------------------
 
 VERIFIED, UNCONFIRMED, MISSING = "Verificat", "Neconfirmat", "Pagină inexistentă"
-_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                           "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
             "Accept-Language": "ro-RO,ro;q=0.9,en;q=0.8"}
 _NUMBER = re.compile(r"\d[\d.,\s  ']*\d|\d")
 
 
-def _public_host(url: str) -> bool:
+def public_host(url: str) -> bool:
     """Deschidem doar site-uri publice (niciodată calculatoare din rețeaua firmei)."""
     p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
@@ -380,10 +380,10 @@ def page_has_price(html: str, price: float) -> bool:
 
 
 def check_page(url: str, price: float | None) -> str:
-    if not url or not _public_host(url):
+    if not url or not public_host(url):
         return MISSING
     try:
-        r = requests.get(url, headers=_HEADERS, timeout=12, stream=True, allow_redirects=True)
+        r = requests.get(url, headers=HEADERS, timeout=12, stream=True, allow_redirects=True)
         if r.status_code in (404, 410):
             return MISSING
         if r.status_code >= 400:

@@ -16,6 +16,10 @@ MAX_ANSWER_TOKENS = 4_000  # cât de lung poate fi răspunsul cu ofertele
 TARGET_SELLERS = 8   # câți furnizori diferiți încearcă să găsească
 ENOUGH_OFFERS = 4    # dacă România dă atâtea oferte bune, nu mai caută în UE (economisim limita)
 
+# --- Furnizori de sunat (nu afișează prețuri) ----------------------------------
+TARGET_SUPPLIERS = 10     # câți furnizori angro încearcă să găsească
+PHONES_PER_SUPPLIER = 2   # câte telefoane arătăm pentru fiecare
+
 # --- Livrare și monedă ------------------------------------------------------
 # Prețurile se arată cu o zecimală. Sub această valoare (în lei) păstrăm până la 3 zecimale,
 # ca un preț mic (ex. 0,04 lei/buc) să nu apară 0.
