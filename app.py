@@ -127,8 +127,14 @@ def duration(seconds: int) -> str:
 
 
 def cost_line(m: dict) -> str:
-    parts = ["Gratuit (Groq)"]
-    if m.get("requests_left") is not None:
+    """Ce AI a lucrat și cât a costat. La rezultatele salvate, e costul căutării de atunci."""
+    ais = m.get("ai") or ["Groq"]
+    if m.get("usd"):
+        price = f"{m['usd']:.2f}".replace(".", ",") if m["usd"] >= 0.01 else "sub 0,01"
+        parts = [f"{' + '.join(ais)}, cost estimat {price} $"]
+    else:
+        parts = ["Gratuit (Groq)"]
+    if "Groq" in ais and m.get("requests_left") is not None:
         parts.append(f"cereri AI rămase azi: {m['requests_left']}")
     if m.get("seconds"):
         parts.append(duration(m["seconds"]))
@@ -195,44 +201,70 @@ def others_table(rows: list[dict]) -> pd.DataFrame:
 
 
 def calls_table(rows: list[dict]) -> pd.DataFrame:
+    """Un număr neconfirmat nu stă în coloana de sunat: poate fi inventat de AI."""
+    def notes(s: dict) -> str:
+        doubt = (f"AI-ul a dat {s['phone']}, dar numărul nu apare pe site"
+                 if s["phone_status"] == contacts.UNCONFIRMED else "")
+        return " · ".join(x for x in (doubt, s["notes"]) if x)
+
     return pd.DataFrame({
         "Furnizor": [s["seller"] for s in rows],
-        "Telefon": [s["phone"] or "–" for s in rows],
-        "Telefon pe site": [s["phone_status"] for s in rows],
+        "Țara": [prices.country_name(s.get("country")) for s in rows],
+        "Telefon": [s["phone"] if s["phone_status"] == contacts.ON_SITE else "–" for s in rows],
+        "Stare telefon": [s["phone_status"] for s in rows],
+        "Produs pe site": [s.get("on_site") or contacts.UNREAD for s in rows],
         "Localitate": [s["city"] for s in rows],
         "Ce vinde": [s["sells"] for s in rows],
-        "Observații": [s["notes"] for s in rows],
+        "Observații": [notes(s) for s in rows],
         "Site": [domain(s["url"]) for s in rows],
         "Link": [safe_url(s["url"]) for s in rows],
+    })
+
+
+def show_calls(rows: list[dict], key: str, alt: str) -> None:
+    df = calls_table(rows)
+    df["Stare telefon"] = [[x] for x in df["Stare telefon"]]
+    st.dataframe(df, hide_index=True, key=key, alt=alt, column_config={
+        "Furnizor": st.column_config.TextColumn(pinned=True),
+        "Telefon": st.column_config.TextColumn(width=215),
+        "Stare telefon": st.column_config.MultiselectColumn(
+            options=[contacts.ON_SITE, contacts.UNCONFIRMED, contacts.NOT_FOUND],
+            color=["#1a7f37", "#bf8700", "#cf222e"],
+            help="Verificat = am găsit numărul pe site-ul furnizorului. Neconfirmat = l-a dat "
+                 "AI-ul, dar nu apare pe site. Negăsit = caută-l pe site."),
+        "Produs pe site": st.column_config.TextColumn(
+            help="Apare produsul pe site-ul furnizorului? „–” = nu s-a putut verifica; "
+                 "întreabă la telefon."),
+        "Link": st.column_config.LinkColumn(display_text="Deschide"),
     })
 
 
 def render_calls(m: dict) -> None:
     """Furnizorii care nu afișează prețul, cu telefon, ca să-i sune echipa."""
     rows = m.get("suppliers") or []
-    st.markdown(f"**De sunat ({len(rows)})**" if rows else "**De sunat**")
-    if rows:
-        df = calls_table(rows)
-        df["Telefon pe site"] = [[x] for x in df["Telefon pe site"]]
-        st.dataframe(df, hide_index=True, key=f"calls_{m['id']}", column_config={
-            "Furnizor": st.column_config.TextColumn(pinned=True),
-            "Telefon": st.column_config.TextColumn(pinned=True, width=215),
-            "Telefon pe site": st.column_config.MultiselectColumn(
-                options=[contacts.ON_SITE, contacts.UNCONFIRMED, contacts.NOT_FOUND],
-                color=["#1a7f37", "#bf8700", "#cf222e"],
-                help="Verificat = am găsit numărul pe site-ul furnizorului. Neconfirmat = l-a dat "
-                     "AI-ul, dar nu l-am găsit pe site. Negăsit = caută-l pe site."),
-            "Link": st.column_config.LinkColumn(display_text="Deschide"),
-        }, alt="Furnizori fără preț pe site, cu numere de telefon")
+    good = [s for s in rows if contacts.confirmed(s)]
+    rest = [s for s in rows if not contacts.confirmed(s)]
+    st.markdown(f"**De sunat ({len(good)})**" if good else "**De sunat**")
+    if good:
+        show_calls(good, f"calls_{m['id']}", "Furnizori verificați, cu numere de telefon")
+        st.caption("Am verificat doar că numărul e pe site-ul firmei. Înainte de prima plată, "
+                   "verifică firma (cod fiscal, TVA, referințe) și nu plăti în avans.")
+    elif m.get("suppliers_done"):
+        st.caption("Niciun furnizor găsit nu a trecut de verificare.")
+    if rest:
+        with st.expander(f"Neverificați ({len(rest)}): telefonul sau produsul nu apar pe site",
+                         icon=":material/help:"):
+            show_calls(rest, f"doubtful_{m['id']}", "Furnizori de verificat înainte de apel")
     if m.get("suppliers_problem"):
         st.warning(m["suppliers_problem"], icon=":material/error:")
-    if not m.get("suppliers_searched"):
-        st.button("Caută furnizori angro", icon=":material/call:", key=f"suppliers_{m['id']}",
+    with st.container(horizontal=True):
+        st.button("Caută mai mulți furnizori" if m.get("suppliers_done") else
+                  "Caută furnizori angro", icon=":material/call:", key=f"suppliers_{m['id']}",
                   on_click=find_suppliers, args=(m["id"],), disabled=not agent.has_key(),
-                  help="Producători și distribuitori care vând în cantități mari și nu au prețuri "
-                       "pe site. Folosește încă o căutare din limita zilnică.")
-    elif not rows:
-        st.caption("Nu am găsit furnizori angro pentru acest produs.")
+                  help="Producători și distribuitori din România, UE, Turcia și Asia (la zinc și "
+                       "din America de Sud) sau doar din regiunea cerută de tine. Durează câteva "
+                       "minute. Cu Claude costă până la câțiva dolari (Groq ajută gratuit); doar cu "
+                       "Groq folosește mult din limita zilnică.")
 
 
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
@@ -287,10 +319,13 @@ def excel_bytes(m: dict) -> bytes:
 
 def render_results(m: dict) -> None:
     st.markdown(m["content"])
+    if m.get("ai_problem"):
+        st.warning(f"{m['ai_problem']} Unde a fost nevoie, a căutat Groq (gratuit), cu rezultate "
+                   "de obicei mai slabe.", icon=":material/swap_horiz:")
     if m.get("saved_at"):
         with st.container(horizontal=True, vertical_alignment="center"):
             st.caption(f"Rezultate salvate de la {m['saved_at'].replace('T', ' ')[:16]} "
-                       "(nu consumă din limita gratuită).")
+                       "(nu costă și nu consumă nimic).")
             st.button("Caută din nou", icon=":material/refresh:", type="tertiary",
                       key=f"again_{m['id']}", on_click=search_again, args=(m["request"],))
     unit = m["request"]["unit"]
@@ -352,22 +387,27 @@ def conversation(history: list[dict]) -> list[dict]:
 
 
 def enough(rows: list[dict]) -> bool:
-    good = [r for r in rows if r["total"] is not None and r["match"] != "Nu" and not r["late"]]
+    good = [r for r in rows if prices.why_set_aside(r) is None]
     return len(good) >= settings.ENOUGH_OFFERS
 
 
 def results_message(req: dict, good: list[dict]) -> tuple[str, str]:
     qty = f"{req['quantity']:g} {req['unit']}"
-    if good:
-        best = good[0]
+    confirmed = [r for r in good if r["checked"] == prices.VERIFIED]
+    if good and not confirmed:
+        text = (f"Am găsit **{len(good)} {'ofertă' if len(good) == 1 else 'oferte'}** pentru {qty}, "
+                "dar **niciun preț nu e confirmat** pe pagina furnizorului. Deschide linkurile "
+                "înainte să te bazezi pe ele.")
+    elif good:
+        best = confirmed[0]
         text = (f"Am găsit **{len(good)} {'ofertă' if len(good) == 1 else 'oferte'}** cu preț. "
-                f"Cea mai ieftină: **{md_text(best['seller'])}**, **{lei(best['total'])}** fără TVA "
+                f"Cea mai ieftină, cu preț confirmat: **{md_text(best['seller'])}**, **{lei(best['total'])}** fără TVA "
                 f"pentru {qty}.")
     else:
         text = f"Nu am găsit oferte cu preț public pentru {req['product']} ({qty})."
     summary = f"Am căutat {req['product']}, {qty}. " + (
-        f"Cea mai ieftină ofertă: {md_text(good[0]['seller'])}, {lei(good[0]['total'])}." if good else
-        "Nicio ofertă cu preț.")
+        f"Cea mai ieftină ofertă: {md_text(confirmed[0]['seller'])}, {lei(confirmed[0]['total'])}."
+        if confirmed else "Niciun preț confirmat.")
     return text, summary
 
 
@@ -383,9 +423,10 @@ def add_suppliers(m: dict) -> None:
         work = st.status(":shimmer[Caut furnizori angro]", type="compact", expanded=True)
         lines, log = work.empty(), []
         try:
-            usage, found = agent.Usage(), agent.Found()
+            usage, found, client = agent.Usage(), agent.Found(), agent.make_client()
             skip = sorted({r["seller"] for r in [*m["offers"], *known]})
-            for event in agent.search_suppliers(agent.make_client(), req, skip, usage):
+            for event in agent.search_suppliers(client, req, skip, usage,
+                                                m.get("suppliers_done")):
                 if isinstance(event, agent.Progress):
                     log.append(event.text)
                     lines.markdown("\n".join(f"- {t}" for t in log[-6:]))
@@ -393,17 +434,22 @@ def add_suppliers(m: dict) -> None:
                     found = event
             if usage.requests_left_today is not None:
                 m["requests_left"] = usage.requests_left_today
+            m["ai_problem"] = getattr(client, "claude_problem", "")
             if found.problem:
-                m["suppliers_problem"] = found.problem + " Încearcă din nou."
-                return
-            work.update(label=":shimmer[Caut telefoanele pe site-urile lor]")
-            m["suppliers"] = contacts.call_list(found.offers, known)
-            m["suppliers_searched"] = True
-            storage.add_to_result(req, suppliers=m["suppliers"], suppliers_searched=True)
-        except agent.GroqError as e:
+                m["suppliers_problem"] = (
+                    f"Căutarea nu a ajuns în toate regiunile. {found.problem} Ce s-a găsit e "
+                    "păstrat; apasă din nou ca să continui.")
+            work.update(label=":shimmer[Verific firmele pe site-urile lor]")
+            m["suppliers"] = contacts.call_list(found.offers, known, req["product"])
+            m["suppliers_done"] = found.done
+            storage.add_to_result(req, suppliers=m["suppliers"], suppliers_done=found.done)
+        except agent.AIError as e:
             m["suppliers_problem"] = str(e)
         except Exception as e:  # arătăm pe scurt, nu blocăm aplicația
             m["suppliers_problem"] = f"Ceva n-a mers: {e}"
+        # Și o căutare întreruptă costă, deci costul se adună oricum.
+        m["usd"] = m.get("usd", 0) + usage.usd
+        m["ai"] = list(dict.fromkeys([*(m.get("ai") or []), *usage.used]))
 
 
 def respond(history: list[dict], forced: dict | None = None) -> dict:
@@ -412,10 +458,14 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
     started = time.monotonic()
     steps: list[dict] = []
     reply: dict = {"id": new_id(), "role": "assistant", "created_at": storage.now()}
+    client = None
 
     def finish(**fields) -> dict:
-        reply.update(steps=steps, seconds=max(1, round(time.monotonic() - started)),
-                     requests_left=usage.requests_left_today, **fields)
+        reply.update({"ai": usage.used, "usd": usage.usd, **fields, "steps": steps,
+                      "seconds": max(1, round(time.monotonic() - started)),
+                      "requests_left": usage.requests_left_today})
+        if client is not None:
+            reply["ai_problem"] = getattr(client, "claude_problem", "")
         return reply
 
     with st.chat_message("assistant", avatar=ASSISTANT):
@@ -433,7 +483,8 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
                     return finish(kind="ask", content=intake["message"])
                 req = {k: v for k, v in intake.items() if k not in ("action", "message")}
                 top.markdown(intake["message"])
-                saved = storage.recent_result(req)
+                saved = storage.recent_result(
+                    req, "Claude" if getattr(client, "claude", None) else "Groq")
                 if saved:
                     work.update(label="Rezultate salvate", state="complete", expanded=False)
                     return finish(kind="results", request=req, **saved)
@@ -446,6 +497,10 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
             for i, region in enumerate(plan):
                 if i and req["regions"] == "RO+EU" and enough(rows):
                     break  # România a dat destule oferte: nu mai plătim căutarea în UE
+                if i and usage.usd >= settings.CLAUDE_MAX_USD_PER_SEARCH:
+                    steps.append({"label": "Am atins plafonul de cost", "detail":
+                                  "Restul regiunilor nu au mai fost căutate (settings.py)."})
+                    break
                 name = agent.REGIONS[region][0]
                 step = work.status(f":shimmer[Caut în {name}]", type="step", expanded=True)
                 lines, log = step.empty(), []
@@ -458,7 +513,7 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
                     else:
                         found = event
                 rows += [prices.normalise(o, req, rates) for o in found.offers]
-                label = f"{name.capitalize()}: {len(found.offers)} rezultate"
+                label = f"{name[0].upper()}{name[1:]}: {len(found.offers)} rezultate"
                 if found.problem:
                     label += f" ({found.problem})"
                 step.update(label=label, state="error" if found.problem else "complete",
@@ -476,22 +531,22 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
             steps.append({"label": label, "detail": "Prețul a fost găsit pe pagina furnizorului."})
 
             no_price = contacts.from_offers(other)
-            suppliers = []
+            suppliers = storage.past_suppliers(req)  # găsiți înainte: nu-i pierdem
             if no_price:
                 step = work.status(":shimmer[Caut telefoanele furnizorilor fără preț]", type="step")
-                suppliers = contacts.call_list(no_price)
+                suppliers = contacts.call_list(no_price, suppliers, req["product"])
                 label = phones_label(suppliers)
                 step.update(label=label, state="complete")
                 steps.append({"label": label, "detail": "Citite de pe site-urile furnizorilor."})
 
             text, summary = results_message(req, good)
             payload = {"offers": good, "others": other, "suppliers": suppliers, "fx": prices.fx_source(),
-                       "content": text, "summary": summary}
+                       "content": text, "summary": summary, "ai": usage.used, "usd": usage.usd}
             storage.save_result(req, payload)
             work.update(label=f"Gata în {duration(round(time.monotonic() - started))}",
                         state="complete", expanded=False)
             return finish(kind="results", request=req, **payload)
-        except agent.GroqError as e:
+        except agent.AIError as e:
             problem = str(e)
             if e.kind == "minute":
                 problem += " Încearcă din nou peste un minut."
@@ -551,9 +606,10 @@ if to_delete:
 
 ready = agent.has_key()
 if not ready:
-    st.warning("Adaugă în fișierul `.env` din folderul aplicației linia "
-               "`GROQ_API_KEY=...`, apoi reîncarcă pagina. Cheia se ia gratuit de pe "
-               "console.groq.com → API Keys.", title="Lipsește cheia Groq",
+    st.warning("Adaugă în fișierul `.env` din folderul aplicației cel puțin una dintre linii, apoi "
+               "reîncarcă pagina: `ANTHROPIC_API_KEY=...` (Claude, plătit, fără limită zilnică; "
+               "platform.claude.com → API Keys) sau `GROQ_API_KEY=...` (gratuit, cu limită pe zi; "
+               "console.groq.com → API Keys).", title="Lipsește cheia pentru AI",
                icon=":material/key:")
 
 submission = st.chat_input("Ce vrei să cumperi? ex: 1000 buc ochelari de protectie, livrare in max 30 zile",

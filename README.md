@@ -23,10 +23,13 @@ Agentul:
 
 1. Instalează **Python** de pe [python.org](https://www.python.org/downloads/).
    La instalare bifează **„Add Python to PATH"**.
-2. Fă-ți cont gratuit pe [console.groq.com](https://console.groq.com) (fără card) și
-   creează o cheie la **API Keys**.
+2. Alege AI-ul (merge și cu amândouă: lucrează Claude, iar Groq preia dacă Claude nu merge):
+   - **Claude** (plătit, fără limită zilnică): cont pe
+     [platform.claude.com](https://platform.claude.com), credit la **Billing**, cheie la **API Keys**.
+   - **Groq** (gratuit, cu limită pe zi): cont pe [console.groq.com](https://console.groq.com),
+     cheie la **API Keys**.
 3. În folderul programului, copiază `.env.example`, redenumește copia în `.env`, deschide-o
-   cu Notepad și pune cheia pe linia `GROQ_API_KEY=`.
+   cu Notepad și pune cheile pe liniile `ANTHROPIC_API_KEY=` și/sau `GROQ_API_KEY=`.
 
 ## Pornire
 
@@ -40,10 +43,17 @@ Mulți furnizori angro nu au prețuri pe site. Sub oferte apare lista **„De su
 numerele lor de telefon, ca să-i sune echipa:
 
 - Furnizorii fără preț găsiți la căutare apar automat și nu consumă nimic în plus din limită.
-- Butonul **„Caută furnizori angro"** caută și alți producători și distribuitori (din România,
-  dacă n-ai cerut altceva). Consumă încă o căutare din limita zilnică.
-- Telefon **Verificat** = numărul este pe site-ul furnizorului. **Neconfirmat** = l-a dat AI-ul,
-  dar nu l-am găsit pe site. **Negăsit** = caută-l pe site.
+- Butonul **„Caută furnizori angro"** caută producători și distribuitori din România, UE, Turcia
+  și Asia, iar la zinc și din America de Sud. Dacă ai cerut doar România, caută doar acolo.
+- Claude caută mai multe regiuni deodată, iar Groq ajută gratuit pe lângă el, fără să-l încetinească.
+  Doar cu Groq, căutarea folosește mult din limita zilnică. Dacă limita se termină, ce s-a
+  găsit rămâne, iar butonul continuă mai târziu cu regiunile rămase.
+- În lista principală intră doar firme cu telefonul **găsit pe site-ul lor**. Cele la care
+  telefonul sau produsul nu apar pe site stau separat, la **„Neverificați"**. Firmele fără site
+  real sunt scoase.
+- „Verificat" înseamnă că numărul e pe site, **nu că firma e serioasă**. Înainte de prima plată,
+  verifică firma (cod fiscal, TVA, referințe) și nu plăti în avans.
+- Furnizorii verificați găsiți înainte pentru același produs rămân în listă.
 
 Lista se descarcă și ea în Excel, pe foaia „De sunat".
 
@@ -64,8 +74,12 @@ livrare prea lungă), cu motivul.
 
 ## Bine de știut
 
-- **Limite gratuite:** în jur de **10-15 căutări pe zi** (programul folosește pe rând trei
+- **Cost cu Claude:** sub rezultate apare costul estimat, în dolari. Fiecare căutare are un plafon
+  (`CLAUDE_MAX_USD_PER_SEARCH` din `settings.py`): când e atins, nu mai începe o regiune nouă.
+  Modelul se schimbă tot acolo. Costul exact e la Billing, pe platform.claude.com.
+- **Limite gratuite cu Groq:** în jur de **10-15 căutări pe zi** (programul folosește pe rând trei
   modele AI gratuite, fiecare cu limita lui). Limita se reface treptat, în 24 de ore.
+  O căutare de furnizori angro în toate regiunile poate consuma aproape toată limita pe o zi.
   Când se termină, programul îți spune.
   Aceeași căutare repetată în 24 de ore nu consumă din limită.
 - Găsește doar **prețuri publice**. Mulți furnizori de oțel nu le afișează: apar la
@@ -84,9 +98,11 @@ livrare prea lungă), cu motivul.
 | Fișier | Ce face |
 |---|---|
 | `app.py` | Ecranul: chat, tabel, istoric |
-| `agent.py` | AI-ul (Groq): înțelege cererea, caută pe internet, traduce în română |
+| `agent.py` | AI-ul: înțelege cererea, caută pe internet, traduce în română; trece pe Groq la nevoie |
+| `claude_ai.py` | Legătura cu Claude: căutare, cost estimat, erori |
 | `prices.py` | Fără AI: curs BCE, TVA, unități, verificare preț, ordonare |
 | `contacts.py` | Fără AI: telefoanele furnizorilor, citite de pe site-urile lor |
+| `net.py` | Cereri pe internet care merg și când antivirusul (Kaspersky) verifică traficul |
 | `storage.py` | Istoricul (`cautari.db`) |
 | `settings.py` | Toate setările: modele, câți furnizori, cote TVA, locul de livrare |
 

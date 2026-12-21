@@ -11,6 +11,7 @@ import os
 
 import requests
 
+import net
 import settings
 import storage
 
@@ -24,7 +25,7 @@ def enabled() -> bool:
 
 
 def _lookup(seller: str, country: str) -> tuple[float | None, int | None]:
-    r = requests.post(
+    r = net.post(
         PLACES_URL,
         headers={"X-Goog-Api-Key": os.environ["GOOGLE_PLACES_API_KEY"],
                  "X-Goog-FieldMask": "places.rating,places.userRatingCount"},

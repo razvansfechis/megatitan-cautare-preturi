@@ -13,6 +13,10 @@ PAGES = {
     "https://otel.ro/": '<a href="/contacte">Contact</a> Depozit de tablă',
     "https://otel.ro/contacte": 'Tel: <b>0263</b> 123 456 <a href="tel:+40744555666">Sună</a>',
     "https://gol.ro/": "Fără telefon",
+    "https://cinko.com.tr/": '<a href="/iletisim">İletişim</a> Çinko külçe üretimi ' + "metal " * 80,
+    "https://cinko.com.tr/iletisim": "Telefon: 0212 987 65 43",
+    "https://zinc.ro/": "Vindem lingouri de zinc și aliaje. " + "metal " * 80,
+    "https://zincare.ro/": "Servicii de zincare termică pentru table zincate. " + "metal " * 80,
 }
 
 
@@ -22,8 +26,14 @@ class Phones(unittest.TestCase):
                     "40263123456"):
             self.assertEqual(contacts.phone(raw), "0263 123 456", raw)
         self.assertEqual(contacts.phone("(021) 222 50 00"), "021 222 5000")
-        self.assertEqual(contacts.phone("+36 1 234 5678"), "+3612345678")
-        for raw in ("", None, "12345", "0700 000 000", "la cerere"):
+        self.assertEqual(contacts.phone("+36 1 987 6543"), "+3619876543")
+        for raw, country, want in (("0212 987 65 43", "TR", "+902129876543"),
+                                   ("+49 (0)711 987 650", "DE", "+49711987650"),
+                                   ("+86 21 6598 7701", "CN", "+862165987701"),
+                                   ("(01) 987-6543", "PE", "+5119876543"),
+                                   ("+40 263 111 222", "TR", "0263 111 222")):
+            self.assertEqual(contacts.phone(raw, country), want, raw)
+        for raw in ("", None, "12345", "0700 000 000", "+1 234 567 890", "la cerere"):
             self.assertIsNone(contacts.phone(raw))
 
     def test_reads_page_but_not_fax_iban_or_codes(self):
@@ -68,6 +78,43 @@ class CallList(unittest.TestCase):
                                    {"seller": "Otel", "url": "https://www.otel.ro/b"},
                                    {"seller": "Gol SRL", "url": "https://gol.ro/"}], known)
         self.assertEqual([s["seller"] for s in rows], ["Oțel SRL", "Gol"])
+
+
+@patch("contacts._get", side_effect=lambda url: PAGES.get(url, ""))
+class ForeignAndProduct(unittest.TestCase):
+    def test_local_number_on_foreign_site(self, _):
+        self.assertEqual(contacts.find_phones("https://cinko.com.tr/", "+90 212 987 65 43", "TR"),
+                         (["+902129876543"], contacts.ON_SITE))
+        self.assertEqual(contacts.find_phones("https://cinko.com.tr/", "+90 212 111 22 33", "TR"),
+                         (["+902121112233"], contacts.UNCONFIRMED))
+
+    def test_two_sites_with_one_phone_are_one_company(self, _):
+        same = {"phone_status": contacts.ON_SITE, "country": "RO", "notes": "", "sells": ""}
+        rows = contacts._same_phone([
+            {**same, "seller": "Turnătoria", "url": "https://a.ro", "phone": "0756 407 030",
+             "on_site": contacts.SELLS},
+            {**same, "seller": "Bara", "url": "https://b.ro", "phone": "0744 111 333, 0756 407 030",
+             "on_site": contacts.SELLS},
+            {**same, "seller": "Alta", "url": "https://c.ro", "phone": "0744 111 222",
+             "on_site": contacts.SELLS}])
+        self.assertEqual([r["seller"] for r in rows], ["Turnătoria", "Alta"])
+        self.assertIn("Bara (b.ro)", rows[0]["notes"])
+
+    def test_minimum_order_not_on_site_is_removed(self, _):
+        with patch("contacts.working_url", new=lambda url: url):
+            row = contacts.call_list([{"seller": "Zinc SRL", "url": "https://zinc.ro/",
+                                       "sells": "Lingouri de zinc 99,99% (SHG, 100 kg MOQ)"}])[0]
+        self.assertEqual(row["sells"], "Lingouri de zinc 99,99%, SHG")
+
+    def test_product_on_site(self, _):
+        def on(url, evidence=None, product="Lingouri de zinc"):
+            return contacts.product_on_site(url, product, evidence, {})
+        self.assertEqual(on("https://zinc.ro/"), contacts.SELLS)
+        self.assertEqual(on("https://zincare.ro/"), contacts.NOT_SEEN)  # serviciu, nu lingouri
+        self.assertEqual(on("https://cinko.com.tr/", "çinko külçe"), contacts.SELLS)
+        self.assertEqual(on("https://cinko.com.tr/", "zinc ingots SHG"), contacts.NOT_SEEN)
+        self.assertEqual(on("https://cinko.com.tr/", "metal", "Tablă inox"), contacts.NOT_SEEN)
+        self.assertEqual(on("https://gol.ro/"), contacts.UNREAD)
 
 
 if __name__ == "__main__":

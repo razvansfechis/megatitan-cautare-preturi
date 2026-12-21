@@ -55,13 +55,20 @@ def fake_check_all(rows):
         r["checked"] = prices.VERIFIED
 
 
-def fake_suppliers(client, req, skip, usage):
-    yield agent.Found(offers=[{"seller": "Angro SRL", "url": "https://angro.ro", "city": "Cluj",
-                               "phone": "0264 111 222", "sells": "Ochelari", "notes": ""}])
+def fake_suppliers(client, req, skip, usage, done=None):
+    yield agent.Found(done=["RO0"], offers=[
+        {"seller": "Angro SRL", "country": "RO", "url": "https://angro.ro", "city": "Cluj",
+         "phone": "0264 111 222", "sells": "Ochelari", "notes": ""},
+        {"seller": "Istanbul Ltd", "country": "TR", "url": "https://angro-tr.com", "city": "Bursa",
+         "phone": "", "sells": "Ochelari", "notes": ""},
+        {"seller": "Dubios SRL", "country": "RO", "url": "https://dubios.ro", "city": "",
+         "phone": "0722 333 444", "sells": "Ochelari", "notes": ""}])
 
 
-def fake_phones(url, claimed=""):
-    return (["0264 111 222"], contacts.ON_SITE) if "angro" in url else ([], contacts.NOT_FOUND)
+def fake_phones(url, claimed="", country="RO", pages=None):
+    if "angro" in url:
+        return ["0264 111 222"], contacts.ON_SITE
+    return ([claimed], contacts.UNCONFIRMED) if claimed else ([], contacts.NOT_FOUND)
 
 
 class AppScreen(unittest.TestCase):
@@ -70,12 +77,14 @@ class AppScreen(unittest.TestCase):
         self.patches = [
             patch("storage.DB_PATH", Path(self.tmp.name) / "test.db"),
             patch("agent.has_key", return_value=True),
+            patch("agent.load_env"),  # testele nu folosesc niciodată cheile adevărate
             patch("agent.make_client", return_value=object()),
             patch("agent.understand", side_effect=fake_understand),
             patch("agent.search_region", side_effect=fake_search),
             patch("agent.search_suppliers", side_effect=fake_suppliers),
             patch("contacts.working_url", new=lambda url: url),
             patch("contacts.find_phones", side_effect=fake_phones),
+            patch("contacts.product_on_site", return_value=contacts.SELLS),
             patch("prices.check_all", side_effect=fake_check_all),
             patch("prices.fx_rates", return_value={"EUR": 1.0, "RON": 5.0}),
             patch.dict("os.environ", {"GOOGLE_PLACES_API_KEY": ""}),
@@ -135,19 +144,78 @@ class AppScreen(unittest.TestCase):
         at = self.app()
         at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
         self.assertEqual(list(at.dataframe[2].value["Furnizor"]), ["La cerere SRL"])
+        self.assertFalse([m for m in at.markdown.values if "De sunat (" in m])
         self.suppliers_button(at)[0].click().run()
         self.assertFalse(at.exception)
         calls = at.dataframe[2].value
-        self.assertEqual(list(calls["Furnizor"]), ["Angro SRL", "La cerere SRL"])
-        self.assertEqual(list(calls["Telefon"]), ["0264 111 222", "–"])
+        self.assertEqual(list(calls["Furnizor"]), ["Angro SRL", "Istanbul Ltd"])
+        self.assertEqual(list(calls["Țara"]), ["România", "Turcia"])
+        self.assertEqual(list(calls["Telefon"]), ["0264 111 222"] * 2)
+        # Neverificații stau separat, iar numărul dat doar de AI nu e în coloana de sunat.
+        doubtful = at.dataframe[3].value.set_index("Furnizor")
+        self.assertEqual(set(doubtful.index), {"La cerere SRL", "Dubios SRL"})
+        self.assertEqual(doubtful.loc["Dubios SRL", "Telefon"], "–")
+        self.assertIn("0722 333 444", doubtful.loc["Dubios SRL", "Observații"])
         self.assertFalse(self.suppliers_button(at))
+        self.assertTrue([b for b in at.button if b.label == "Caută mai mulți furnizori"])
         at.chat_input[0].set_value("1000 bucati ochelari protectie").run()  # rezultat salvat
-        self.assertEqual(len(at.dataframe[5].value), 2)
+        self.assertEqual(len(at.dataframe), 8)
+        self.assertEqual(len(at.dataframe[6].value), 2)
+
+    def test_limit_midway_keeps_suppliers_and_offers_to_continue(self):
+        def half(client, req, skip, usage, done=None):
+            found = next(fake_suppliers(client, req, skip, usage))
+            found.problem = "Limită atinsă."
+            yield found
+
+        at = self.app()
+        at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        with patch("agent.search_suppliers", side_effect=half):
+            self.suppliers_button(at)[0].click().run()
+        self.assertFalse(at.exception)
+        self.assertIn("Limită atinsă.", at.warning[0].value)
+        self.assertIn("Angro SRL", list(at.dataframe[2].value["Furnizor"]))
+
+    def test_cost_and_reason_when_groq_took_over(self):
+        client = type("C", (), {"claude": None, "claude_problem": "Claude nu a mers: fără credit."})()
+
+        def paid(client, req, region, skip, usage):
+            usage.usd += 0.351
+            usage.add_ai("Claude")
+            yield agent.Found(offers=[dict(o) for o in OFFERS])
+
+        with patch("agent.search_region", side_effect=paid), \
+                patch("agent.make_client", return_value=client):
+            at = self.app()
+            at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        self.assertFalse(at.exception)
+        self.assertIn("Claude nu a mers: fără credit.", at.warning[0].value)
+        self.assertTrue([c for c in at.caption.values if "Claude, cost estimat 0,35 $" in c])
+
+    def test_free_results_do_not_replace_a_claude_search(self):
+        req = dict(REQUEST)
+        storage.save_result(req, {"offers": [], "ai": ["Groq"]})
+        self.assertIsNone(storage.recent_result(req, "Claude"))
+        self.assertIsNotNone(storage.recent_result(req, "Groq"))
+        storage.save_result(req, {"offers": [], "ai": ["Claude"]})
+        self.assertIsNotNone(storage.recent_result(req, "Claude"))
+
+    def test_unconfirmed_price_is_never_called_cheapest(self):
+        def unsure(rows):
+            for r in rows:
+                r["checked"] = prices.VERIFIED if "scump" in r["url"] else prices.UNCONFIRMED
+
+        with patch("prices.check_all", side_effect=unsure):
+            at = self.app()
+            at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        self.assertEqual(list(at.dataframe[0].value["Furnizor"]), ["Scump SRL", "Ieftin SRL"])
+        text = " ".join(at.markdown.values)
+        self.assertIn("cu preț confirmat: **Scump SRL**", text)
 
     def test_call_list_limit_reached_keeps_results(self):
         at = self.app()
         at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
-        with patch("agent.search_suppliers", side_effect=agent.GroqError("day", "Limită atinsă")):
+        with patch("agent.search_suppliers", side_effect=agent.AIError("day", "Limită atinsă")):
             self.suppliers_button(at)[0].click().run()
         self.assertFalse(at.exception)
         self.assertEqual(at.warning[0].value, "Limită atinsă")

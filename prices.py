@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import statistics
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -16,6 +17,7 @@ from urllib.parse import urlparse
 
 import requests
 
+import net
 import settings
 
 # ----------------------------------------------------------------------------
@@ -135,6 +137,30 @@ def price_per_unit(price: float, from_unit: str | None, to_unit: str | None,
     return price / a[1] * b[1]
 
 
+# Densități (kg/dm³), după cuvinte din numele produsului; restul tablelor sunt din oțel.
+_DENSITY = [("alumin", 2.7), ("inox", 7.9), ("stainless", 7.9), ("cupru", 8.96), ("alama", 8.5)]
+_SHEET = re.compile(r"\b(tabla|table|placa|foaie|sheet|plate|blech|platte|blacha)\b")
+_NOT_FLAT = re.compile(r"cutat|trapez|perfor|expand|tigla|ondulat|corrugat|polistiren|sandwich")
+_BY = r"\s*(?:mm)?\s*[x×*]\s*"
+_SIZES = re.compile(rf"(\d+(?:[.,]\d+)?){_BY}(\d+(?:[.,]\d+)?){_BY}(\d+(?:[.,]\d+)?)")
+
+
+def piece_weight(offer: dict) -> float | None:
+    """Greutatea unei bucăți, în kg: din dimensiunile tablei sau cea scrisă pe pagină.
+
+    „Tablă neagră 20x2000x6000" -> 20 × 2000 × 6000 mm × 7,85 = 1884 kg.
+    """
+    name = plain(offer.get("product_name") or "")
+    m = _SIZES.search(name)
+    if m and _SHEET.search(name) and not _NOT_FLAT.search(name):
+        thick, width, length = sorted(float(x.replace(",", ".")) for x in m.groups())
+        if 0.3 <= thick <= 200 and width >= 500 and length <= 15_000:
+            density = next((d for word, d in _DENSITY if word in name), 7.85)
+            return thick * width * length * density / 1_000_000
+    stated = to_number(offer.get("unit_weight_kg"))
+    return stated if stated and stated > 0 else None
+
+
 # ----------------------------------------------------------------------------
 # TVA și curs valutar
 # ----------------------------------------------------------------------------
@@ -161,7 +187,7 @@ def fx_rates() -> dict[str, float]:
     rates = dict(settings.FALLBACK_FX)
     source = "cursuri de rezervă din settings.py"
     try:
-        r = requests.get(ECB_URL, timeout=10)
+        r = net.get(ECB_URL, timeout=10)
         r.raise_for_status()
         day = None
         for el in ET.fromstring(r.content).iter():
@@ -205,7 +231,11 @@ COUNTRIES = {
     "CY": "Cipru", "MT": "Malta", "MD": "Moldova", "RS": "Serbia", "UA": "Ucraina",
     "TR": "Turcia", "CN": "China", "GB": "Marea Britanie", "UK": "Marea Britanie",
     "CH": "Elveția", "NO": "Norvegia", "US": "SUA", "IN": "India", "JP": "Japonia",
-    "KR": "Coreea de Sud", "TW": "Taiwan",
+    "KR": "Coreea de Sud", "TW": "Taiwan", "HK": "Hong Kong", "SG": "Singapore", "VN": "Vietnam",
+    "TH": "Thailanda", "ID": "Indonezia", "MY": "Malaysia", "PH": "Filipine", "KZ": "Kazahstan",
+    "UZ": "Uzbekistan", "AE": "Emiratele Arabe Unite", "PK": "Pakistan", "BD": "Bangladesh",
+    "BR": "Brazilia", "PE": "Peru", "AR": "Argentina", "CL": "Chile", "CO": "Columbia",
+    "BO": "Bolivia", "EC": "Ecuador", "UY": "Uruguay", "PY": "Paraguay", "VE": "Venezuela",
 }
 
 
@@ -311,6 +341,12 @@ def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
             notes.append(f"monedă necunoscută ({offer.get('currency')})")
         else:
             unit_price = price_per_unit(ron, offer.get("price_unit"), want_unit, pack)
+            if unit_price is None and unit(offer.get("price_unit")) == "buc":
+                kg = piece_weight(offer)
+                if kg and _UNIT.get(want_unit or "", ("",))[0] == "mass":
+                    unit_price = price_per_unit(ron / kg, "kg", want_unit)
+                    notes.append(f"preț calculat la {kg:.0f} kg/buc" if kg >= 10 else
+                                 f"preț calculat la {kg:.2f} kg/buc".replace(".", ","))
             if unit_price is None:
                 notes.append(f"preț pe {offer.get('price_unit') or '?'}, nu pe {want_unit}")
         if vat is None or str(vat).lower() in ("null", "none", ""):
@@ -352,6 +388,28 @@ def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
 # Verificarea prețului pe pagina furnizorului (descărcăm pagina și căutăm numărul)
 # ----------------------------------------------------------------------------
 
+# Cataloage și site-uri de anunțuri: acolo nu se vede sigur cine vinde.
+CATALOGS = ("listafirme.ro", "listafirme.eu", "paginiaurii.ro", "termene.ro", "risco.ro",
+            "firme.info", "totalfirme.ro", "confidas.ro", "europages.ro", "europages.com",
+            "europages.co.uk", "kompass.com", "olx.ro", "publi24.ro", "facebook.com",
+            "linkedin.com", "instagram.com", "google.com", "alibaba.com", "made-in-china.com")
+_UNKNOWN_SELLER = re.compile(r"unknown|necunoscut|neprecizat|not (?:specified|stated|named)", re.I)
+
+
+def on_site_of(url: str, domains: tuple[str, ...]) -> bool:
+    host = (urlparse(str(url or "")).hostname or "").removeprefix("www.")
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def unknown_seller(row: dict) -> bool:
+    """„Europages (seller unknown)" sau numele catalogului în loc de al firmei."""
+    name = plain(row["seller"]).replace(" ", "")
+    if name in ("", "?") or _UNKNOWN_SELLER.search(str(row["seller"])):
+        return True
+    return on_site_of(row["url"], CATALOGS) and any(
+        name.split(".")[0] == d.split(".")[0] for d in CATALOGS)
+
+
 VERIFIED, UNCONFIRMED, MISSING = "Verificat", "Neconfirmat", "Pagină inexistentă"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                           "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
@@ -367,7 +425,11 @@ def public_host(url: str) -> bool:
     try:
         infos = socket.getaddrinfo(p.hostname, None)
     except OSError:
-        return False
+        time.sleep(0.5)  # poate a fost o pană de moment: nu scoatem o firmă reală din cauza ei
+        try:
+            infos = socket.getaddrinfo(p.hostname, None)
+        except OSError:
+            return False
     return all(ipaddress.ip_address(i[4][0]).is_global for i in infos)
 
 
@@ -383,7 +445,8 @@ def check_page(url: str, price: float | None) -> str:
     if not url or not public_host(url):
         return MISSING
     try:
-        r = requests.get(url, headers=HEADERS, timeout=12, stream=True, allow_redirects=True)
+        r = net.get(url, headers=HEADERS, timeout=(5, 12), stream=True,
+                    allow_redirects=True)
         if r.status_code in (404, 410):
             return MISSING
         if r.status_code >= 400:
@@ -412,6 +475,8 @@ def check_all(rows: list[dict]) -> None:
 def why_set_aside(row: dict) -> str | None:
     if row["checked"] == MISSING:
         return "Pagina nu există"
+    if unknown_seller(row):
+        return "Nu se știe cine vinde"
     if row["match"] == "Nu":
         return "Nu corespunde specificațiilor"
     if row["price_shown"] is None:
@@ -424,7 +489,11 @@ def why_set_aside(row: dict) -> str | None:
 
 
 def rank(rows: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Întoarce (oferte bune ordonate de la cea mai ieftină, alte rezultate)."""
+    """Întoarce (oferte bune, alte rezultate).
+
+    Întâi ofertele cu prețul găsit pe pagină, apoi cele neconfirmate; în fiecare grup, de la
+    cea mai ieftină. Un preț mult sub celelalte e aproape sigur o greșeală, deci iese din listă.
+    """
     good, other = [], []
     for r in rows:
         reason = why_set_aside(r)
@@ -432,7 +501,12 @@ def rank(rows: list[dict]) -> tuple[list[dict], list[dict]]:
             other.append({**r, "reason": reason})
         else:
             good.append(r)
-    good.sort(key=lambda r: r["total"])
+    if len(good) >= 3:
+        limit = statistics.median(r["total"] for r in good) * settings.SUSPICIOUS_PRICE
+        other += [{**r, "reason": "Preț suspect de mic: verifică pe link"}
+                  for r in good if r["total"] < limit]
+        good = [r for r in good if r["total"] >= limit]
+    good.sort(key=lambda r: (r["checked"] != VERIFIED, r["total"]))
     return good, other
 
 

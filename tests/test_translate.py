@@ -46,7 +46,7 @@ class TranslateTest(unittest.TestCase):
         self.assertEqual(result[0]["product_name"], "Ochelari de protecție")
 
     def test_failure_keeps_original_text(self):
-        client = FakeClient(error=agent.GroqError("day", "limită"))
+        client = FakeClient(error=agent.AIError("day", "limită"))
         result = agent.translate(client, offers(), agent.Usage())
         self.assertEqual(result[1]["product_name"], "Védőszemüveg EN 166")
 
@@ -59,8 +59,8 @@ class TranslateTest(unittest.TestCase):
         self.assertEqual(result[0]["product_name"], "Ochelari de protecție")
 
     def test_failure_is_reported_when_strict(self):
-        client = FakeClient(error=agent.GroqError("day", "limită"))
-        with self.assertRaises(agent.GroqError):
+        client = FakeClient(error=agent.AIError("day", "limită"))
+        with self.assertRaises(agent.AIError):
             agent.translate(client, offers(), agent.Usage(), strict=True)
 
     def test_romanian_only_needs_no_request(self):

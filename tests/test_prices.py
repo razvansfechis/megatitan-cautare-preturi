@@ -151,5 +151,29 @@ class Romanian(unittest.TestCase):
         self.assertIsNone(prices.short_price(None))
 
 
+class Stricter(unittest.TestCase):
+    def row(self, seller, total, checked=prices.VERIFIED, url="https://a.ro"):
+        return {"seller": seller, "url": url, "match": "Da", "price_shown": total, "total": total,
+                "late": False, "checked": checked, "notes": ""}
+
+    def test_confirmed_first_and_doubtful_set_aside(self):
+        good, other = prices.rank([
+            self.row("Neconfirmat", 900, prices.UNCONFIRMED), self.row("A", 1000),
+            self.row("B", 1100), self.row("Prea ieftin", 100),
+            self.row("Europages (seller unknown)", 950, url="https://www.europages.com/x")])
+        self.assertEqual([r["seller"] for r in good], ["A", "B", "Neconfirmat"])
+        self.assertEqual({r["seller"]: r["reason"][:12] for r in other},
+                         {"Prea ieftin": "Preț suspect", "Europages (seller unknown)": "Nu se știe c"})
+
+    def test_sheet_weight(self):
+        def kg(name, **more):
+            return prices.piece_weight({"product_name": name, **more})
+        self.assertAlmostEqual(kg("Tablă neagră LTG 20x2000x6000 mm"), 1884)
+        self.assertAlmostEqual(kg("Tabla aluminiu 1 x 1000 x 2000"), 5.4)
+        self.assertIsNone(kg("Tablă cutată 0.5x1000x2000"))
+        self.assertIsNone(kg("Țeavă 40x40x3"))
+        self.assertEqual(kg("Lingou zinc", unit_weight_kg=25), 25)
+
+
 if __name__ == "__main__":
     unittest.main()
