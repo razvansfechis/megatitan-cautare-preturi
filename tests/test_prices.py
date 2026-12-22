@@ -101,6 +101,18 @@ class Offers(unittest.TestCase):
         self.assertEqual(reasons["Tarziu"], "Livrare peste termen")
         self.assertEqual(reasons["Altceva"], "Nu corespunde specificațiilor")
 
+    def test_cheapest_wins_whatever_the_country(self):
+        rows = [prices.normalise(self.offer(seller=s, seller_country=c, price=p, currency="EUR",
+                                            vat_included=False, shipping_cost=ship), self.REQ, RATES)
+                for s, c, p, ship in (("Român", "RO", 3, None), ("Polonez", "PL", 2, 0),
+                                      ("German", "DE", 1.9, 5000))]
+        for r in rows:
+            r["checked"] = prices.VERIFIED
+        good, _ = prices.rank(rows)
+        self.assertEqual([r["seller"] for r in good], ["Polonez", "Român", "German"])
+        self.assertIn("transport neinclus", good[1]["notes"])
+        self.assertNotIn("neinclus", good[0]["notes"] + good[2]["notes"])
+
     def test_missing_page_set_aside(self):
         row = prices.normalise(self.offer(), self.REQ, RATES)
         row["checked"] = prices.MISSING

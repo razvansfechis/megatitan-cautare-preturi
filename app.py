@@ -386,11 +386,6 @@ def conversation(history: list[dict]) -> list[dict]:
     return out
 
 
-def enough(rows: list[dict]) -> bool:
-    good = [r for r in rows if prices.why_set_aside(r) is None]
-    return len(good) >= settings.ENOUGH_OFFERS
-
-
 def results_message(req: dict, good: list[dict]) -> tuple[str, str]:
     qty = f"{req['quantity']:g} {req['unit']}"
     confirmed = [r for r in good if r["checked"] == prices.VERIFIED]
@@ -493,25 +488,30 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
 
             rates = prices.fx_rates()
             rows: list[dict] = []
+            missed = ""  # de ce nu s-au căutat toate regiunile
             plan = agent.region_plan(req["regions"])
             for i, region in enumerate(plan):
-                if i and req["regions"] == "RO+EU" and enough(rows):
-                    break  # România a dat destule oferte: nu mai plătim căutarea în UE
                 if i and usage.usd >= settings.CLAUDE_MAX_USD_PER_SEARCH:
                     steps.append({"label": "Am atins plafonul de cost", "detail":
                                   "Restul regiunilor nu au mai fost căutate (settings.py)."})
+                    missed = "Am atins plafonul de cost."
                     break
                 name = agent.REGIONS[region][0]
                 step = work.status(f":shimmer[Caut în {name}]", type="step", expanded=True)
                 lines, log = step.empty(), []
                 found = agent.Found()
-                for event in agent.search_region(client, req, region,
-                                                 sorted({r["seller"] for r in rows}), usage):
-                    if isinstance(event, agent.Progress):
-                        log.append(event.text)
-                        lines.markdown("\n".join(f"- {t}" for t in log[-6:]))
-                    else:
-                        found = event
+                try:
+                    for event in agent.search_region(client, req, region,
+                                                     sorted({r["seller"] for r in rows}), usage):
+                        if isinstance(event, agent.Progress):
+                            log.append(event.text)
+                            lines.markdown("\n".join(f"- {t}" for t in log[-6:]))
+                        else:
+                            found = event
+                except agent.AIError as e:
+                    if not rows:
+                        raise
+                    found.problem = missed = str(e)  # păstrăm ofertele din celelalte regiuni
                 rows += [prices.normalise(o, req, rates) for o in found.offers]
                 label = f"{name[0].upper()}{name[1:]}: {len(found.offers)} rezultate"
                 if found.problem:
@@ -540,9 +540,13 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
                 steps.append({"label": label, "detail": "Citite de pe site-urile furnizorilor."})
 
             text, summary = results_message(req, good)
+            if missed:
+                text += (f"\n\n**Căutare incompletă:** {missed} Nu am căutat în toate țările, deci "
+                         "poate exista un preț mai mic. Încearcă din nou mai târziu.")
             payload = {"offers": good, "others": other, "suppliers": suppliers, "fx": prices.fx_source(),
                        "content": text, "summary": summary, "ai": usage.used, "usd": usage.usd}
-            storage.save_result(req, payload)
+            if not missed:  # una incompletă nu ține loc de căutare nouă
+                storage.save_result(req, payload)
             work.update(label=f"Gata în {duration(round(time.monotonic() - started))}",
                         state="complete", expanded=False)
             return finish(kind="results", request=req, **payload)

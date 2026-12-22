@@ -73,7 +73,8 @@ def request_key(req: dict) -> str:
     """Aceeași cerere scrisă cu sau fără diacritice dă aceeași cheie."""
     specs = sorted(f"{plain(s['name'])}={plain(s['value'])}" for s in req.get("specs", []))
     parts = [plain(req.get("product", "")), *specs, str(req.get("quantity")),
-             plain(req.get("unit", "")), str(req.get("deadline_days") or 0), req.get("regions", "")]
+             plain(req.get("unit", "")), str(req.get("deadline_days") or 0), req.get("regions", ""),
+             "toate"]  # se caută toate regiunile; rezultatele vechi, doar din România, nu se refolosesc
     return "|".join(parts)
 
 

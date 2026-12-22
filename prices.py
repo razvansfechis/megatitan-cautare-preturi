@@ -357,6 +357,8 @@ def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
         notes.append(f"comandă minimă {min_order:g} {want_unit}")
     if ship == 0:
         notes.append("transport inclus")
+    elif ship is None and total is not None:
+        notes.append("transport neinclus")  # contează când comparăm țări diferite
     if offer.get("notes"):
         notes.append(str(offer["notes"]))
 

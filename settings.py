@@ -31,7 +31,6 @@ MAX_ANSWER_TOKENS = 6_000  # cât de lung poate fi răspunsul cu ofertele
 
 # --- Căutare ------------------------------------------------------------------
 TARGET_SELLERS = 8   # câți furnizori diferiți încearcă să găsească
-ENOUGH_OFFERS = 4    # dacă România dă atâtea oferte bune, nu mai caută în UE (economisim limita)
 
 SUSPICIOUS_PRICE = 0.3  # un total sub 30% din mijlocul celorlalte e pus deoparte, ca suspect
 

@@ -12,12 +12,13 @@ Scrii ce cauți, fără diacritice, ca într-un chat:
 Agentul:
 
 1. **Înțelege cererea.** Dacă lipsește ceva important (de ex. grosimea tablei), te întreabă.
-2. **Caută pe internet**: întâi în România, apoi în restul UE dacă e nevoie.
+2. **Caută pe internet** în România și în restul UE, de fiecare dată: contează prețul, nu țara.
 3. **Verifică prețul** pe pagina fiecărui furnizor.
 4. **Calculează totalul** în lei, fără TVA, pentru cantitatea ta. Ofertele din alte țări
    sunt **traduse automat în română**.
-5. **Arată ofertele** de la cea mai ieftină la cea mai scumpă: furnizor, preț, total, livrare,
-   stoc, link. Le poți descărca în **Excel**.
+5. **Arată ofertele** de la cea mai ieftină la cea mai scumpă, indiferent de țară: furnizor,
+   preț, total, livrare, stoc, link. Cele cu prețul confirmat pe pagină sunt primele. Dacă
+   pagina nu arată costul transportului, scrie „transport neinclus". Le poți descărca în **Excel**.
 
 ## Instalare (o singură dată)
 

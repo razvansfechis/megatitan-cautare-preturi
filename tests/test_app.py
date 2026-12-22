@@ -245,6 +245,42 @@ class AppScreen(unittest.TestCase):
             for v in table[col]:
                 self.assertEqual(v, round(v, 1))  # cel mult o zecimală (prețuri peste 1 leu)
 
+    def search_everywhere(self, eu):
+        """Caută în RO+EU; România dă destule oferte, iar UE face ce spune `eu`."""
+        self.regions = []
+
+        def search(client, req, region, skip, usage):
+            self.regions.append(region)
+            if region == "RO":
+                yield agent.Found(offers=[{**OFFERS[0], "seller": f"RO{i}", "url": f"https://r{i}.ro/a"}
+                                          for i in range(5)])
+            elif isinstance(eu, Exception):
+                raise eu
+            else:
+                yield agent.Found(offers=[eu])
+
+        def understand(client, conversation, usage):
+            return {"action": "search", "message": "Caut.", **REQUEST, "regions": "RO+EU"}
+
+        with patch("agent.search_region", side_effect=search), \
+                patch("agent.understand", side_effect=understand):
+            at = self.app()
+            at.chat_input[0].set_value("1000 buc ochelari de protectie").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(self.regions, ["RO", "EU"])
+        return at
+
+    def test_cheaper_foreign_offer_comes_first(self):
+        at = self.search_everywhere({**OFFERS[0], "seller": "Sklep PL", "seller_country": "PL",
+                                     "url": "https://sklep.pl/o", "price": 15})
+        self.assertEqual(at.dataframe[0].value["Furnizor"].iloc[0], "Sklep PL")
+
+    def test_failed_region_keeps_offers_and_says_so(self):
+        at = self.search_everywhere(agent.AIError("day", "Limită atinsă."))
+        self.assertEqual(len(at.dataframe[0].value), 5)
+        self.assertIn("Căutare incompletă:** Limită atinsă.", " ".join(at.markdown.values))
+        self.assertIsNone(storage.recent_result({**REQUEST, "regions": "RO+EU"}))
+
     def test_delete_one_search(self):
         storage.save_chat("vechi", "Discuri de debitare · 200 buc",
                           [{"id": "1", "role": "user", "content": "200 buc disc debitare"}])
