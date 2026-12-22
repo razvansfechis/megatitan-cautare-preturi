@@ -32,7 +32,7 @@ MAX_ANSWER_TOKENS = 6_000  # cât de lung poate fi răspunsul cu ofertele
 # --- Căutare ------------------------------------------------------------------
 TARGET_SELLERS = 8   # câți furnizori diferiți încearcă să găsească
 
-SUSPICIOUS_PRICE = 0.3  # un total sub 30% din mijlocul celorlalte e pus deoparte, ca suspect
+SUSPICIOUS_PRICE = 0.3  # un preț sub 30% din mijlocul celorlalte e pus deoparte, ca suspect
 
 # --- Furnizori de sunat (nu afișează prețuri) ----------------------------------
 TARGET_SUPPLIERS = 6      # câți furnizori angro caută în fiecare regiune

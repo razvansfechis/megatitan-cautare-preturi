@@ -66,7 +66,7 @@ class VatAndCurrency(unittest.TestCase):
 
 
 class Offers(unittest.TestCase):
-    REQ = {"product": "Ochelari", "quantity": 1000, "unit": "buc", "deadline_days": 30}
+    REQ = {"product": "Ochelari", "unit": "buc", "deadline_days": 30}
 
     def offer(self, **kw):
         base = {"seller": "A", "seller_country": "RO", "product_name": "Ochelari EN166",
@@ -74,10 +74,24 @@ class Offers(unittest.TestCase):
                 "vat_included": True, "delivery_days": 3, "spec_match": "full"}
         return {**base, **kw}
 
-    def test_total_without_vat_plus_shipping(self):
+    def test_unit_price_without_vat(self):
         row = prices.normalise(self.offer(shipping_cost=24.2), self.REQ, RATES)
         self.assertAlmostEqual(row["unit_price"], 10)
-        self.assertAlmostEqual(row["total"], 10 * 1000 + 20)
+        self.assertIn("transport 20 lei", row["notes"])
+
+    def test_one_unit_for_all_offers(self):
+        tubes = [self.offer(price_unit="m", price=p, vat_included=False) for p in (30, 25)]
+        rows, unit = prices.compare(tubes, {**self.REQ, "unit": "kg"}, RATES)  # nimeni nu vinde la kg
+        self.assertEqual((unit, [r["unit_price"] for r in rows]), ("m", [30, 25]))
+        rows, unit = prices.compare([*tubes, self.offer(price_unit="t", price=5000, vat_included=False)],
+                                    {**self.REQ, "unit": "kg"}, RATES)
+        self.assertEqual((unit, [r["unit_price"] for r in rows]), ("kg", [None, None, 5]))
+
+    def test_minimum_order_is_only_a_note(self):
+        row = prices.normalise(self.offer(min_order=500), self.REQ, RATES)
+        self.assertIn("comandă minimă 500 buc", row["notes"])
+        row["checked"] = prices.VERIFIED
+        self.assertEqual(len(prices.rank([row])[0]), 1)
 
     def test_pack_price(self):
         row = prices.normalise(self.offer(price=605, price_unit="cutie", pack_size=50),
@@ -109,9 +123,9 @@ class Offers(unittest.TestCase):
         for r in rows:
             r["checked"] = prices.VERIFIED
         good, _ = prices.rank(rows)
-        self.assertEqual([r["seller"] for r in good], ["Polonez", "Român", "German"])
-        self.assertIn("transport neinclus", good[1]["notes"])
-        self.assertNotIn("neinclus", good[0]["notes"] + good[2]["notes"])
+        self.assertEqual([r["seller"] for r in good], ["German", "Polonez", "Român"])
+        self.assertIn("transport neinclus", good[2]["notes"])
+        self.assertNotIn("neinclus", good[0]["notes"] + good[1]["notes"])
 
     def test_missing_page_set_aside(self):
         row = prices.normalise(self.offer(), self.REQ, RATES)
@@ -164,8 +178,8 @@ class Romanian(unittest.TestCase):
 
 
 class Stricter(unittest.TestCase):
-    def row(self, seller, total, checked=prices.VERIFIED, url="https://a.ro"):
-        return {"seller": seller, "url": url, "match": "Da", "price_shown": total, "total": total,
+    def row(self, seller, price, checked=prices.VERIFIED, url="https://a.ro"):
+        return {"seller": seller, "url": url, "match": "Da", "price_shown": price, "unit_price": price,
                 "late": False, "checked": checked, "notes": ""}
 
     def test_confirmed_first_and_doubtful_set_aside(self):

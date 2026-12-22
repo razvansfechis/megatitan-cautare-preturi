@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent  # noqa: E402
 
 REQ = {"product": "Lingouri de zinc", "search_terms": ["zinc ingot 99% price"], "specs": [],
-       "quantity": 500, "unit": "kg", "deadline_days": None, "regions": "RO+EU"}
+       "unit": "kg", "deadline_days": None, "regions": "RO+EU"}
 
 
 class SupplierSearch(unittest.TestCase):
@@ -27,6 +27,13 @@ class SupplierSearch(unittest.TestCase):
     def test_queries_without_price_words(self):
         self.assertEqual(agent.supplier_queries(REQ, ["importator"]),
                          ["importator Lingouri de zinc", "importator zinc ingot 99%"])
+
+    def test_quantity_is_never_needed(self):
+        intake = agent._clean_intake({"action": "search", "product": "Roată de mână", "quantity": 1})
+        self.assertEqual(intake["action"], "search")
+        self.assertNotIn("quantity", intake)
+        self.assertNotIn("quantity", agent.UNDERSTAND_SCHEMA["properties"])
+        self.assertNotIn("QUANTITY", agent._search_prompt(REQ, "RO", []))
 
     def run_search(self, answers):
         def web(client, system, prompt, usage, region):

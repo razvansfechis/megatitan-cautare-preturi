@@ -22,7 +22,7 @@ import storage  # noqa: E402
 APP = str(ROOT / "app.py")
 
 REQUEST = {"product": "Ochelari de protecție", "search_terms": ["ochelari protectie EN 166"],
-           "specs": [{"name": "Standard", "value": "EN 166"}], "quantity": 1000, "unit": "buc",
+           "specs": [{"name": "Standard", "value": "EN 166"}], "unit": "buc",
            "deadline_days": 30, "regions": "RO"}
 
 OFFERS = [
@@ -39,8 +39,8 @@ OFFERS = [
 
 def fake_understand(client, conversation, usage):
     if "ce" == conversation[-1]["content"].strip():
-        return {"action": "ask", "message": "Ce produs și ce cantitate?", **REQUEST}
-    return {"action": "search", "message": "Caut ochelari de protecție EN 166, 1000 buc.", **REQUEST}
+        return {"action": "ask", "message": "Ce produs?", **REQUEST}
+    return {"action": "search", "message": "Caut ochelari de protecție EN 166.", **REQUEST}
 
 
 def fake_search(client, req, region, skip, usage):
@@ -112,18 +112,19 @@ class AppScreen(unittest.TestCase):
         self.assertFalse(at.exception)
         table = at.dataframe[0].value
         self.assertEqual(list(table["Furnizor"]), ["Ieftin SRL", "Scump SRL"])
-        self.assertAlmostEqual(table["Total"].iloc[0], 10_000)
+        self.assertAlmostEqual(table["Preț / unit"].iloc[0], 10)
+        self.assertNotIn("Total", table)
         others = at.dataframe[1].value
         self.assertEqual(list(others["Motiv"]), ["Fără preț public (cere ofertă)"])
         self.assertIn("Ieftin SRL", at.markdown.values[-1] + " ".join(at.markdown.values))
         sidebar = [b.label for b in at.sidebar.button]
-        self.assertIn("**Ochelari de protecție · 1000 buc**", sidebar)
+        self.assertIn("**Ochelari de protecție**", sidebar)
 
     def test_question_when_details_missing(self):
         at = self.app()
         at.chat_input[0].set_value("ce").run()
         self.assertFalse(at.exception)
-        self.assertIn("Ce produs și ce cantitate?", at.markdown.values)
+        self.assertIn("Ce produs?", at.markdown.values)
         self.assertFalse(at.dataframe)
 
     def test_same_search_reuses_saved_results(self):
@@ -241,9 +242,8 @@ class AppScreen(unittest.TestCase):
         self.assertEqual(table.loc["Ieftin SRL", "Țara"], "România")
         self.assertEqual(table.loc["Sklep PL", "Livrare"], "3-4 săptămâni")
         self.assertEqual(table.loc["Sklep PL", "Stoc"], "în stoc")
-        for col in ("Preț / unit", "Total"):
-            for v in table[col]:
-                self.assertEqual(v, round(v, 1))  # cel mult o zecimală (prețuri peste 1 leu)
+        for v in table["Preț / unit"]:
+            self.assertEqual(v, round(v, 1))  # cel mult o zecimală (prețuri peste 1 leu)
 
     def search_everywhere(self, eu):
         """Caută în RO+EU; România dă destule oferte, iar UE face ce spune `eu`."""
@@ -280,6 +280,23 @@ class AppScreen(unittest.TestCase):
         self.assertEqual(len(at.dataframe[0].value), 5)
         self.assertIn("Căutare incompletă:** Limită atinsă.", " ".join(at.markdown.values))
         self.assertIsNone(storage.recent_result({**REQUEST, "regions": "RO+EU"}))
+
+    def test_old_search_with_quantity_still_opens(self):
+        old = {"seller": "Vechi SRL", "country": "RO", "product": "Ochelari", "url": "https://v.ro/a",
+               "unit_price": 10, "total": 10_000, "delivery": "", "stock": "", "match": "Complet",
+               "checked": prices.VERIFIED, "mismatches": "", "notes": ""}
+        storage.save_chat("vechi", "Ochelari · 1000 buc", [
+            {"id": "1", "role": "user", "content": "1000 buc ochelari"},
+            {"id": "2", "role": "assistant", "kind": "results", "content": "Gata", "offers": [old],
+             "others": [], "saved_at": "2026-12-01T10:00:00", "steps": [],
+             "request": {**REQUEST, "quantity": 1000}}])
+        at = self.app()
+        [b for b in at.sidebar.button if "1000 buc" in b.label][0].click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(list(at.dataframe[0].value["Furnizor"]), ["Vechi SRL"])
+        [b for b in at.button if b.label == "Caută din nou"][0].click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.dataframe[1].value["Furnizor"].iloc[0], "Ieftin SRL")
 
     def test_delete_one_search(self):
         storage.save_chat("vechi", "Discuri de debitare · 200 buc",

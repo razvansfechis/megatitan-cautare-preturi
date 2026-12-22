@@ -319,12 +319,11 @@ def short_price(value: float | None) -> float | None:
 
 
 # ----------------------------------------------------------------------------
-# O ofertă găsită de AI -> rând de tabel, cu prețul în lei fără TVA pentru cantitatea cerută
+# O ofertă găsită de AI -> rând de tabel, cu prețul pe unitate, în lei fără TVA
 # ----------------------------------------------------------------------------
 
 
 def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
-    qty = to_number(request.get("quantity")) or 0
     want_unit = unit(request.get("unit"))
     price = to_number(offer.get("price"))
     pack = to_number(offer.get("pack_size"))
@@ -352,12 +351,13 @@ def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
         if vat is None or str(vat).lower() in ("null", "none", ""):
             notes.append("TVA neclar")
     ship_ron = to_ron(without_vat(ship, vat, country), offer.get("currency"), rates) if ship else None
-    total = unit_price * qty + (ship_ron or 0) if unit_price is not None and qty else None
-    if min_order and qty and unit(offer.get("price_unit")) == want_unit and min_order > qty:
-        notes.append(f"comandă minimă {min_order:g} {want_unit}")
+    if min_order and min_order > 1:
+        notes.append(f"comandă minimă {min_order:g} {unit(offer.get('price_unit')) or ''}".strip())
     if ship == 0:
         notes.append("transport inclus")
-    elif ship is None and total is not None:
+    elif ship_ron:
+        notes.append(f"transport {ship_ron:.0f} lei")
+    elif unit_price is not None:
         notes.append("transport neinclus")  # contează când comparăm țări diferite
     if offer.get("notes"):
         notes.append(str(offer["notes"]))
@@ -370,7 +370,6 @@ def normalise(offer: dict, request: dict, rates: dict[str, float]) -> dict:
         "product": offer.get("product_name") or "",
         "url": offer.get("url") or "",
         "unit_price": round(unit_price, 4) if unit_price is not None else None,
-        "total": round(total, 2) if total is not None else None,
         "delivery": in_romanian(offer.get("delivery_text")) or (
             "neprecizat" if delivery_days is None else f"{delivery_days:g} zile"),
         "delivery_days": delivery_days,
@@ -483,11 +482,28 @@ def why_set_aside(row: dict) -> str | None:
         return "Nu corespunde specificațiilor"
     if row["price_shown"] is None:
         return "Fără preț public (cere ofertă)"
-    if row["total"] is None:
+    if row["unit_price"] is None:
         return "Preț greu de comparat: " + (row["notes"] or "unitate diferită")
     if row["late"]:
         return "Livrare peste termen"
     return None
+
+
+def compare(offers: list[dict], request: dict, rates: dict[str, float]) -> tuple[list[dict], str]:
+    """Toate ofertele cu prețul pe aceeași unitate. Întoarce (rândurile, unitatea).
+
+    Dacă niciun preț nu se poate calcula pe unitatea aleasă de AI (ex. pe kg, dar toți vând la
+    metru), folosim unitatea celor mai multe oferte.
+    """
+    chosen = unit(request.get("unit")) or "buc"
+    rows = [normalise(o, request, rates) for o in offers]
+    if not any(r["unit_price"] is not None for r in rows):
+        shown = [unit(o.get("price_unit")) for o in offers if to_number(o.get("price")) is not None]
+        shown = [u for u in shown if u in UNITS and u != "pachet"]
+        if shown:
+            chosen = statistics.mode(shown)
+            rows = [normalise(o, {**request, "unit": chosen}, rates) for o in offers]
+    return rows, chosen
 
 
 def rank(rows: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -504,11 +520,11 @@ def rank(rows: list[dict]) -> tuple[list[dict], list[dict]]:
         else:
             good.append(r)
     if len(good) >= 3:
-        limit = statistics.median(r["total"] for r in good) * settings.SUSPICIOUS_PRICE
+        limit = statistics.median(r["unit_price"] for r in good) * settings.SUSPICIOUS_PRICE
         other += [{**r, "reason": "Preț suspect de mic: verifică pe link"}
-                  for r in good if r["total"] < limit]
-        good = [r for r in good if r["total"] >= limit]
-    good.sort(key=lambda r: (r["checked"] != VERIFIED, r["total"]))
+                  for r in good if r["unit_price"] < limit]
+        good = [r for r in good if r["unit_price"] >= limit]
+    good.sort(key=lambda r: (r["checked"] != VERIFIED, r["unit_price"]))
     return good, other
 
 

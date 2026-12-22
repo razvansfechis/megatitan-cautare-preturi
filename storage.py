@@ -70,11 +70,10 @@ def delete_chat(chat_id: str) -> None:
 
 
 def request_key(req: dict) -> str:
-    """Aceeași cerere scrisă cu sau fără diacritice dă aceeași cheie."""
+    """Aceeași cerere scrisă cu sau fără diacritice dă aceeași cheie. Cantitatea nu contează."""
     specs = sorted(f"{plain(s['name'])}={plain(s['value'])}" for s in req.get("specs", []))
-    parts = [plain(req.get("product", "")), *specs, str(req.get("quantity")),
-             plain(req.get("unit", "")), str(req.get("deadline_days") or 0), req.get("regions", ""),
-             "toate"]  # se caută toate regiunile; rezultatele vechi, doar din România, nu se refolosesc
+    parts = [plain(req.get("product", "")), *specs, str(req.get("deadline_days") or 0), req.get("regions", ""),
+             "pe unitate"]  # rezultatele vechi, făcute pentru o cantitate, nu se refolosesc
     return "|".join(parts)
 
 

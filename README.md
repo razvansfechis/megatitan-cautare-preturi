@@ -7,17 +7,19 @@ consumabile, echipamente de protecție, piese de schimb. **Gratuit** (planul gra
 
 Scrii ce cauți, fără diacritice, ca într-un chat:
 
-> 1000 buc ochelari de protectie, livrare in max 30 zile
+> ochelari de protectie EN 166, livrare in max 30 zile
+
+Nu trebuie să scrii cantitatea. Dacă o scrii, nu contează.
 
 Agentul:
 
 1. **Înțelege cererea.** Dacă lipsește ceva important (de ex. grosimea tablei), te întreabă.
 2. **Caută pe internet** în România și în restul UE, de fiecare dată: contează prețul, nu țara.
 3. **Verifică prețul** pe pagina fiecărui furnizor.
-4. **Calculează totalul** în lei, fără TVA, pentru cantitatea ta. Ofertele din alte țări
+4. **Calculează prețul pe unitate** (buc, kg, m...) în lei, fără TVA, ca să le poți compara. Ofertele din alte țări
    sunt **traduse automat în română**.
 5. **Arată ofertele** de la cea mai ieftină la cea mai scumpă, indiferent de țară: furnizor,
-   preț, total, livrare, stoc, link. Cele cu prețul confirmat pe pagină sunt primele. Dacă
+   preț, livrare, stoc, link. Cele cu prețul confirmat pe pagină sunt primele. Dacă
    pagina nu arată costul transportului, scrie „transport neinclus". Le poți descărca în **Excel**.
 
 ## Instalare (o singură dată)
@@ -62,7 +64,7 @@ Lista se descarcă și ea în Excel, pe foaia „De sunat".
 
 | Vrei să… | Scrii |
 |---|---|
-| Cauți un produs | `5 tone tabla HRC S235JR 3 mm` |
+| Cauți un produs | `tabla HRC S235JR 3 mm` |
 | Pui termen de livrare | `... livrare in max 2 saptamani` |
 | Restrângi la România | `doar din Romania` (după o căutare) |
 | Cauți și în afara UE | `si din China si Turcia` |

@@ -15,7 +15,7 @@ import agent  # noqa: E402
 import claude_ai  # noqa: E402
 import settings  # noqa: E402
 
-REQ = {"product": "Lingouri de zinc", "search_terms": ["zinc ingot"], "specs": [], "quantity": 500,
+REQ = {"product": "Lingouri de zinc", "search_terms": ["zinc ingot"], "specs": [],
        "unit": "kg", "deadline_days": 0, "regions": "RO+EU"}
 ANSWER = '<result>[{"seller": "Zinc SRL", "seller_country": "DE"}]</result>'
 
@@ -134,7 +134,7 @@ class ClaudeTest(unittest.TestCase):
     def test_intake(self):
         self.answers = [stream([text(json.dumps({**REQ, "action": "search", "message": "Caut."}))])]
         intake = agent.understand(self.client, [{"role": "user", "content": "500 kg zinc"}], self.usage)
-        self.assertEqual((intake["product"], intake["quantity"]), ("Lingouri de zinc", 500))
+        self.assertEqual((intake["product"], intake["unit"]), ("Lingouri de zinc", "kg"))
         self.assertEqual(self.sent[0]["output_config"]["format"]["schema"], agent.UNDERSTAND_SCHEMA)
 
     def test_spending_cap_stops_before_the_next_region(self):

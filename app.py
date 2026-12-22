@@ -1,8 +1,8 @@
 """Megatitan · Căutare prețuri.
 
-Scrii ce vrei să cumperi (ex: „1000 buc ochelari de protectie, livrare in max 30 zile"),
+Scrii ce vrei să cumperi (ex: „ochelari de protectie EN 166, livrare in max 30 zile"),
 iar agentul caută oferte pe internet, verifică prețurile pe paginile furnizorilor și le
-ordonează după totalul cel mai mic, în lei, fără TVA.
+ordonează după prețul pe unitate cel mai mic, în lei, fără TVA.
 
 Pornire: run.bat (sau: streamlit run app.py)
 """
@@ -34,10 +34,10 @@ st.logo(str(HERE / "assets" / "logo.svg"), size="large", icon_image=":material/r
 agent.load_env()
 
 SUGGESTIONS = {
-    ":material/visibility: Ochelari de protecție": "1000 buc ochelari de protectie EN 166, livrare in max 30 zile",
-    ":material/layers: Tablă HRC": "5 tone tabla HRC S235JR grosime 3 mm",
-    ":material/bolt: Sârmă de sudură": "300 kg sarma sudura MIG SG2 1,0 mm",
-    ":material/album: Discuri de debitare": "200 buc disc debitare inox 125x1 mm",
+    ":material/visibility: Ochelari de protecție": "ochelari de protectie EN 166, livrare in max 30 zile",
+    ":material/layers: Tablă HRC": "tabla HRC S235JR grosime 3 mm",
+    ":material/bolt: Sârmă de sudură": "sarma sudura MIG SG2 1,0 mm",
+    ":material/album: Discuri de debitare": "disc debitare inox 125x1 mm",
 }
 ASSISTANT = ":material/support_agent:"
 USER = ":material/person:"
@@ -85,8 +85,7 @@ def retry() -> None:
 def chat_title(history: list[dict]) -> str:
     for m in history:
         if m.get("request"):
-            r = m["request"]
-            return f"{r['product']} · {r['quantity']:g} {r['unit']}"
+            return m["request"]["product"]
     return history[0]["content"][:60] if history else "Căutare nouă"
 
 
@@ -155,7 +154,6 @@ def offers_table(rows: list[dict], unit: str) -> tuple[pd.DataFrame, dict]:
         "Țara": [prices.country_name(r.get("country")) for r in rows],
         "Produs": [r["product"] for r in rows],
         "Preț / unit": [prices.short_price(r["unit_price"]) for r in rows],
-        "Total": [prices.short_price(r["total"]) for r in rows],
         "Livrare": [prices.in_romanian(r["delivery"]) for r in rows],
         "Stoc": [prices.in_romanian(r["stock"]) for r in rows],
         "Specificații": [[r["match"]] for r in rows],
@@ -169,10 +167,7 @@ def offers_table(rows: list[dict], unit: str) -> tuple[pd.DataFrame, dict]:
         "#": st.column_config.NumberColumn(width="small", pinned=True),
         "Furnizor": st.column_config.TextColumn(pinned=True),
         "Preț / unit": st.column_config.NumberColumn(f"Preț / {unit} (lei)", format="localized",
-                                                     help="În lei, fără TVA"),
-        "Total": st.column_config.NumberColumn("Total (lei)", format="localized",
-                                               help="Prețul × cantitatea + transportul, dacă "
-                                                    "pagina îl arată. În lei, fără TVA."),
+                                                     help="În lei, fără TVA și fără transport"),
         "Specificații": st.column_config.MultiselectColumn(
             options=["Complet", "Parțial", "Nu"], color=["#1a7f37", "#bf8700", "#cf222e"],
             help="Se potrivesc specificațiile cerute cu cele de pe pagină?"),
@@ -287,14 +282,13 @@ def safe_df(df: pd.DataFrame) -> pd.DataFrame:
 
 def excel_bytes(m: dict) -> bytes:
     req = m["request"]
-    unit = req["unit"]
+    unit = m.get("unit") or req["unit"]
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xl:
         df, _ = offers_table(m["offers"], unit)
         df["Specificații"] = [x[0] for x in df["Specificații"]]
         df["Preț pe pagină"] = [x[0] for x in df["Preț pe pagină"]]
-        df = df.rename(columns={"Preț / unit": f"Preț / {unit} (lei, fără TVA)",
-                                "Total": "Total (lei, fără TVA)"})
+        df = df.rename(columns={"Preț / unit": f"Preț / {unit} (lei, fără TVA)"})
         if not ratings.enabled():
             df = df.drop(columns=["Rating Google"])
         safe_df(df).to_excel(xl, sheet_name="Oferte", index=False)
@@ -303,8 +297,8 @@ def excel_bytes(m: dict) -> bytes:
         if m.get("suppliers"):
             safe_df(calls_table(m["suppliers"])).to_excel(xl, sheet_name="De sunat", index=False)
         pd.DataFrame({
-            "Câmp": ["Produs", "Cantitate", "Termen livrare", "Specificații", "Căutat la", "Curs"],
-            "Valoare": [req["product"], f"{req['quantity']:g} {unit}",
+            "Câmp": ["Produs", "Termen livrare", "Specificații", "Căutat la", "Curs"],
+            "Valoare": [req["product"],
                         f"{req['deadline_days']} zile" if req.get("deadline_days") else "-",
                         "; ".join(f"{s['name']}: {s['value']}" for s in req.get("specs", [])) or "-",
                         (m.get("saved_at") or m.get("created_at", "")).replace("T", " ")[:16],
@@ -328,11 +322,11 @@ def render_results(m: dict) -> None:
                        "(nu costă și nu consumă nimic).")
             st.button("Caută din nou", icon=":material/refresh:", type="tertiary",
                       key=f"again_{m['id']}", on_click=search_again, args=(m["request"],))
-    unit = m["request"]["unit"]
+    unit = m.get("unit") or m["request"]["unit"]
     if m["offers"]:
         df, config = offers_table(m["offers"], unit)
         st.dataframe(df, column_config=config, hide_index=True, key=f"offers_{m['id']}",
-                     alt=f"Oferte pentru {m['request']['product']}, de la cel mai mic total")
+                     alt=f"Oferte pentru {m['request']['product']}, de la cel mai mic preț")
     else:
         st.info("Nu am găsit oferte cu preț public care să se potrivească. Uită-te la "
                 "„Alte rezultate” sau încearcă o descriere mai generală.",
@@ -386,22 +380,20 @@ def conversation(history: list[dict]) -> list[dict]:
     return out
 
 
-def results_message(req: dict, good: list[dict]) -> tuple[str, str]:
-    qty = f"{req['quantity']:g} {req['unit']}"
+def results_message(req: dict, good: list[dict], unit: str) -> tuple[str, str]:
     confirmed = [r for r in good if r["checked"] == prices.VERIFIED]
     if good and not confirmed:
-        text = (f"Am găsit **{len(good)} {'ofertă' if len(good) == 1 else 'oferte'}** pentru {qty}, "
+        text = (f"Am găsit **{len(good)} {'ofertă' if len(good) == 1 else 'oferte'}** cu preț, "
                 "dar **niciun preț nu e confirmat** pe pagina furnizorului. Deschide linkurile "
                 "înainte să te bazezi pe ele.")
     elif good:
         best = confirmed[0]
         text = (f"Am găsit **{len(good)} {'ofertă' if len(good) == 1 else 'oferte'}** cu preț. "
-                f"Cea mai ieftină, cu preț confirmat: **{md_text(best['seller'])}**, **{lei(best['total'])}** fără TVA "
-                f"pentru {qty}.")
+                f"Cea mai ieftină, cu preț confirmat: **{md_text(best['seller'])}**, **{lei(best['unit_price'])} / {unit}** fără TVA.")
     else:
-        text = f"Nu am găsit oferte cu preț public pentru {req['product']} ({qty})."
-    summary = f"Am căutat {req['product']}, {qty}. " + (
-        f"Cea mai ieftină ofertă: {md_text(confirmed[0]['seller'])}, {lei(confirmed[0]['total'])}."
+        text = f"Nu am găsit oferte cu preț public pentru {req['product']}."
+    summary = f"Am căutat {req['product']}. " + (
+        f"Cea mai ieftină ofertă: {md_text(confirmed[0]['seller'])}, {lei(confirmed[0]['unit_price'])} / {unit}."
         if confirmed else "Niciun preț confirmat.")
     return text, summary
 
@@ -484,10 +476,10 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
                     work.update(label="Rezultate salvate", state="complete", expanded=False)
                     return finish(kind="results", request=req, **saved)
             else:
-                req = forced
+                req = {k: v for k, v in forced.items() if k != "quantity"}  # din căutări vechi
 
             rates = prices.fx_rates()
-            rows: list[dict] = []
+            offers: list[dict] = []
             missed = ""  # de ce nu s-au căutat toate regiunile
             plan = agent.region_plan(req["regions"])
             for i, region in enumerate(plan):
@@ -502,17 +494,18 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
                 found = agent.Found()
                 try:
                     for event in agent.search_region(client, req, region,
-                                                     sorted({r["seller"] for r in rows}), usage):
+                                                     sorted({prices.seller_name(o.get("seller")) for o in offers}),
+                                                     usage):
                         if isinstance(event, agent.Progress):
                             log.append(event.text)
                             lines.markdown("\n".join(f"- {t}" for t in log[-6:]))
                         else:
                             found = event
                 except agent.AIError as e:
-                    if not rows:
+                    if not offers:
                         raise
                     found.problem = missed = str(e)  # păstrăm ofertele din celelalte regiuni
-                rows += [prices.normalise(o, req, rates) for o in found.offers]
+                offers += found.offers
                 label = f"{name[0].upper()}{name[1:]}: {len(found.offers)} rezultate"
                 if found.problem:
                     label += f" ({found.problem})"
@@ -521,6 +514,7 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
                 steps.append({"label": label, "detail": "\n".join(f"- {t}" for t in log)})
 
             step = work.status(":shimmer[Verific prețurile pe paginile furnizorilor]", type="step")
+            rows, unit = prices.compare(offers, req, rates)
             rows = prices.dedupe(rows)
             prices.check_all(rows)
             good, other = prices.rank(rows)
@@ -539,11 +533,11 @@ def respond(history: list[dict], forced: dict | None = None) -> dict:
                 step.update(label=label, state="complete")
                 steps.append({"label": label, "detail": "Citite de pe site-urile furnizorilor."})
 
-            text, summary = results_message(req, good)
+            text, summary = results_message(req, good, unit)
             if missed:
                 text += (f"\n\n**Căutare incompletă:** {missed} Nu am căutat în toate țările, deci "
                          "poate exista un preț mai mic. Încearcă din nou mai târziu.")
-            payload = {"offers": good, "others": other, "suppliers": suppliers, "fx": prices.fx_source(),
+            payload = {"unit": unit, "offers": good, "others": other, "suppliers": suppliers, "fx": prices.fx_source(),
                        "content": text, "summary": summary, "ai": usage.used, "usd": usage.usd}
             if not missed:  # una incompletă nu ține loc de căutare nouă
                 storage.save_result(req, payload)
@@ -616,7 +610,7 @@ if not ready:
                "console.groq.com → API Keys).", title="Lipsește cheia pentru AI",
                icon=":material/key:")
 
-submission = st.chat_input("Ce vrei să cumperi? ex: 1000 buc ochelari de protectie, livrare in max 30 zile",
+submission = st.chat_input("Ce vrei să cumperi? ex: ochelari de protectie EN 166, livrare in max 30 zile",
                            submit_mode="stop", disabled=not ready)
 history = messages()
 latest = history[-1] if history else None
@@ -633,9 +627,9 @@ if not history and prompt is None and forced is None:
     st.space("large")
     with st.container(horizontal_alignment="center", gap="small"):
         st.title("Ce vrei să cumperi?", anchor=False, text_alignment="center")
-        st.markdown(":gray[Scrie produsul, cantitatea și, dacă e cazul, termenul de livrare. "
+        st.markdown(":gray[Scrie produsul și, dacă e cazul, termenul de livrare. "
                     "Agentul caută oferte în România și UE și le ordonează după cel mai mic "
-                    "total, în lei, fără TVA.]", text_alignment="center")
+                    "preț pe unitate, în lei, fără TVA.]", text_alignment="center")
         st.space("small")
         st.pills("Exemple", list(SUGGESTIONS), label_visibility="collapsed", key=suggestion_key,
                  disabled=not ready)
@@ -659,7 +653,7 @@ if target is not None and ready:
     storage.save_chat(chat_id(), chat_title(history), history)
     st.rerun()
 elif forced is not None and ready:
-    text = f"Caută din nou: {forced['product']}, {forced['quantity']:g} {forced['unit']}"
+    text = f"Caută din nou: {forced['product']}"
     history.append({"id": new_id(), "role": "user", "content": text})
     with st.chat_message("user", avatar=USER):
         st.markdown(text)
